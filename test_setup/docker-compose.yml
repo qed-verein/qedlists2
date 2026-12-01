@@ -1,0 +1,18 @@
+services:
+  dovecot:
+    image: dovecot/dovecot:2.4.5
+    environment:
+      MAIL_UID: ${MAIL_UID:-1000}
+      MAIL_GID: ${MAIL_GID:-1000}
+    volumes:
+      - ./dovecot/dovecot.conf:/etc/dovecot/dovecot.conf:ro
+      - ./mail:/srv/mail
+    ports:
+      - "127.0.0.1:1143:143"
+
+  postfix:
+    build: ./postfix
+    depends_on:
+      - dovecot
+    ports:
+      - "127.0.0.1:2525:25"

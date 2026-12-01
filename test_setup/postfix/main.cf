@@ -1,0 +1,18 @@
+compatibility_level = 3.9
+myhostname = postfix.test
+mydomain = test
+mydestination =
+alias_maps =
+alias_database =
+inet_interfaces = all
+inet_protocols = ipv4
+mynetworks = 0.0.0.0/0
+smtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination
+maillog_file = /dev/stdout
+
+# Treat every domain as a virtual mailbox domain and hand mail to dovecot's LMTP.
+virtual_mailbox_domains = pcre:/etc/postfix/any_domain.pcre
+virtual_alias_maps = pcre:/etc/postfix/virtual_alias.pcre
+virtual_alias_domains =
+virtual_transport = lmtp:inet:dovecot:24
+lmtp_destination_recipient_limit = 1

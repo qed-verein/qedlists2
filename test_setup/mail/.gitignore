@@ -1,0 +1,4 @@
+# Alle mails hier ignorieren
+*
+# Aber nichts das .gitignore verlieren
+!.gitignore
