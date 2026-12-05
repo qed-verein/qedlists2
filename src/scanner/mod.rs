@@ -6,8 +6,8 @@ use std::path::PathBuf;
 pub async fn scan(path: PathBuf) -> Vec<PathBuf> {
     let mut result = vec![];
     let mut dir = tokio::fs::read_dir(path).await.unwrap();
-    while let Ok(Some(entry))=dir.next_entry().await {
+    while let Ok(Some(entry)) = dir.next_entry().await {
         result.push(entry.path())
     }
-    return result;
+    result
 }

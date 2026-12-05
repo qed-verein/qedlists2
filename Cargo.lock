@@ -1357,6 +1357,7 @@ dependencies = [
  "mail-parser",
  "serde",
  "sqlx",
+ "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",

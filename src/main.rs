@@ -1,13 +1,16 @@
-use std::path::PathBuf;
-use tokio::sync::mpsc::channel;
 use clap::Parser;
-use eyre::Result;
-use inotify::Inotify;
-use serde::Deserialize;
-use tracing::Level;
-use tracing_subscriber::FmtSubscriber;
+use eyre::{Result, WrapErr};
+use qedlists2::interface::mock::MockMailinglist;
+use qedlists2::logic::Forwarder;
+use qedlists2::scanner;
 use qedlists2::sender::Sender;
 use qedlists2::watcher::Watcher;
+use serde::Deserialize;
+use std::path::PathBuf;
+use tokio::sync::mpsc::channel;
+use tracing::Level;
+use tracing_subscriber::FmtSubscriber;
+use tracing_subscriber::util::SubscriberInitExt;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -22,17 +25,19 @@ struct Cli {
 
 #[derive(Deserialize, Default, clap::Args, Debug, Clone)]
 struct Settings {
-    maildir: Option<PathBuf>
+    maildir: Option<PathBuf>,
 }
 
-fn main() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
+    color_eyre::install()?;
     let subscriber = FmtSubscriber::builder()
         .pretty()
         .with_max_level(Level::INFO)
         .finish();
+    subscriber.init();
 
     let cli = Cli::parse();
-    let mut inotify = Inotify::init()?;
     let settings: Settings = config::Config::builder()
         .add_source(config::File::from(cli.config).required(false))
         .build()
@@ -40,17 +45,25 @@ fn main() -> Result<()> {
         .unwrap_or_default();
 
     // todo: abstract this merging
-    let maildir = cli
-        .settings
-        .maildir
-        .or(settings.maildir)
-        .unwrap();
+    let maildir = cli.settings.maildir.or(settings.maildir).unwrap();
 
-    Watcher::spawn(maildir);
-    //todo backpressure
-    let (sender, receiver) = channel(4096);
-    Sender::new(receiver);
-    // todo somehow wire up the scanner to the forwarder and give the forwarder the sender side of the channel
+    let mock = MockMailinglist::default();
+    let (trigger_sender, mut trigger_receiver) = channel(4);
+    trigger_sender
+        .send(())
+        .await
+        .wrap_err("Initial triggering of scan failed")?;
+    tokio::spawn(Watcher::new(maildir.join("new"), trigger_sender).run());
+    let (action_sender, action_receiver) = channel(4096);
+    tokio::spawn(Sender::new(action_receiver).run());
 
+    while trigger_receiver.recv().await.is_some() {
+        for path in scanner::scan(maildir.join("new")).await {
+            let actions = Forwarder::process(mock.clone(), path)?;
+            for action in actions {
+                action_sender.send(action).await?;
+            }
+        }
+    }
     Ok(())
 }
