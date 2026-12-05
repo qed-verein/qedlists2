@@ -3,3 +3,6 @@
 # Added by cargo
 
 /target
+
+# direnv / nix
+/.direnv
