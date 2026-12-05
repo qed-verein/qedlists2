@@ -1,11 +1,11 @@
+use super::error::Error;
 use super::mailinglist::*;
-use eyre::Ok;
 use sqlx::MySqlPool;
 
 pub async fn query_mailinglist(
     pool: &MySqlPool,
     name: String,
-) -> Result<QEDMailinglist, eyre::Error> {
+) -> Result<QEDMailinglist, super::error::Error> {
     let result = sqlx::query!(
         "SELECT id, kind, title, sender_display_name, public_email_address FROM mailinglists WHERE title = ?",
         &name
@@ -13,19 +13,24 @@ pub async fn query_mailinglist(
     .fetch_one(pool)
     .await?;
 
-    let kind = Kind::try_from(result.kind)
-        .map_err(|it| eyre::eyre!("Invalid mailinglist kind {} for mailinglist {}", it, name))?;
+    let kind = Kind::try_from(result.kind).map_err(|it| Error::InvalidKind {
+        kind: it,
+        name: name.clone(),
+    })?;
+
     let displayname = result
         .sender_display_name
-        .ok_or(eyre::eyre!("Missing displayname for mailinglist {}", name))?;
+        .ok_or(Error::MissingDisplayname(name.clone()))?;
+
     let email_address = result
         .public_email_address
-        .ok_or(eyre::eyre!("Missing address for mailinglist {}", name))?;
+        .ok_or(Error::MissingAddress(name.clone()))?;
 
-    let address = QEDMailAddress::init(displayname, email_address).ok_or(eyre::eyre!(
-        "Invalid email address for mailinglist {}",
-        name
-    ))?;
+    let address =
+        QEDMailAddress::init(displayname, email_address.clone()).ok_or(Error::InvalidAddress {
+            address: email_address,
+            name: name.clone(),
+        })?;
 
     let receivers = query_receivers(pool, result.id).await?;
     let senders = query_senders(pool, result.id).await?;
@@ -39,7 +44,10 @@ pub async fn query_mailinglist(
     })
 }
 
-async fn query_receivers(pool: &MySqlPool, id: i64) -> Result<Vec<QEDMailAddress>, eyre::Error> {
+async fn query_receivers(
+    pool: &MySqlPool,
+    id: i64,
+) -> Result<Vec<QEDMailAddress>, sqlx::error::Error> {
     let result = sqlx::query!(
         "SELECT email_address FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ? AND as_receiver = 1",
         id
@@ -50,7 +58,11 @@ async fn query_receivers(pool: &MySqlPool, id: i64) -> Result<Vec<QEDMailAddress
         .filter_map(|it| it.email_address.map(QEDMailAddress::init_no_name).flatten())
         .collect::<Vec<QEDMailAddress>>())
 }
-async fn query_senders(pool: &MySqlPool, id: i64) -> Result<Vec<QEDMailAddress>, eyre::Error> {
+
+async fn query_senders(
+    pool: &MySqlPool,
+    id: i64,
+) -> Result<Vec<QEDMailAddress>, sqlx::error::Error> {
     let result = sqlx::query!(
         "SELECT email_address FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ? AND as_sender = 1",
         id
