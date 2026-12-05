@@ -4,9 +4,9 @@ pub mod mock;
 // - add, retrieve and remove the ident part
 // - turn this into a lettre Mailboxgg
 pub trait ForwardableAddress {
-    fn get_identifier(&self) -> String;
+    fn get_identifier(&self) -> Option<String>;
     fn add_identifier(&self, identifier: String) -> Self;
-    fn display(&self);
+    fn display(&self) -> String;
 }
 pub trait Mailinglist {
     type MailAddress: ForwardableAddress;

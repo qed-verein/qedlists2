@@ -12,8 +12,8 @@ inotify = { version = "0.11.5", features = ["stream"] }
 lettre = "0.11.25"
 mail-parser = "1.0.4"
 serde = { version = "1.0.229", features = ["derive"] }
-sqlx = "0.9.1"
 thiserror = "2.0.21"
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "mysql"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
