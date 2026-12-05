@@ -2,7 +2,7 @@ pub mod mock;
 
 // todo: we need to be able to
 // - add, retrieve and remove the ident part
-// - turn this into a lettre Mailboxgg
+// - turn this into a lettre Mailbox
 pub trait ForwardableAddress {
     fn get_identifier(&self) -> Option<String>;
     fn add_identifier(&self, identifier: String) -> Self;

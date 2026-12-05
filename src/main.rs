@@ -59,10 +59,8 @@ async fn main() -> Result<()> {
 
     while trigger_receiver.recv().await.is_some() {
         for path in scanner::scan(maildir.join("new")).await {
-            let actions = Forwarder::process(mock.clone(), path)?;
-            for action in actions {
-                action_sender.send(action).await?;
-            }
+            let actions = Forwarder::process(mock.clone(), &path)?;
+            action_sender.send((path, actions)).await?;
         }
     }
     Ok(())

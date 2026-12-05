@@ -1,6 +1,6 @@
 use crate::interface::Mailinglist;
 use std::marker::PhantomData;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// sans-io shaped state machine that handles the logic
@@ -31,7 +31,7 @@ where
 {
     pub fn process(
         mailing_list: M,
-        _mail_path: PathBuf,
+        _mail_path: impl AsRef<Path>,
     ) -> Result<Vec<Action<<M as Mailinglist>::MailAddress>>, ProcessingError> {
         Ok(vec![Action::Forward {
             from: mailing_list.header_from_address(),
