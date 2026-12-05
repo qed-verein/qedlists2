@@ -49,7 +49,7 @@ while IFS= read -r line; do
   no_new="${line%/*}"
   user="${no_new##*/}"
   case "${no_new%/*}" in
-  */qed.local)
+  */*qed-verein.de)
     box="qed"
     ;;
   *)

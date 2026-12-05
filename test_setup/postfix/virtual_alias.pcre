@@ -1,8 +1,6 @@
-# Already rewritten (needed so the rewritten address isn't rewritten again).
-if !/@(qed|catchall)\.local$/
-
-# [lists.]qed-verein.de: mailbox per local part, "+extension" dropped.
-/^([^@+]+)(\+[^@]*)?@(lists\.)?qed-verein\.de$/    ${1}@qed.local
+# - qed mails don't need rewriting
+# - everything else goes to catchall.local and should not be rewritten again
+if !/@((.*\.|)qed-verein.de|catchall\.local)$/
 
 # Everything else.
 /./    catchall@catchall.local

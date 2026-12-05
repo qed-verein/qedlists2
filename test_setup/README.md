@@ -12,7 +12,8 @@ starten. Dann ist verfügbar:
 
 - SMTP (postfix, keine Authorisierung): `127.0.0.1:2525`
   - nimmt Mail für jede Domain an,
-  - schreibt auf eine `.local` Domain um,
+  - handlet + subaddressing
+  - schreibt nicht-qed-Adressen auf `catchall.local` Domain um,
   - gibt alles für lokale Verteilung an dovecot weiter.
 - IMAP (dovecot): `127.0.0.1:1143`
   - hat alle Nutzer, die unten gelistet sind,
@@ -24,7 +25,7 @@ Mapping von Empfänger-Domains:
 
 | Emfpänger                                            | Maildir                         | IMAP Nutzer               |
 | ---------------------------------------------------- | ------------------------------- | ------------------------- |
-| `foo[+ext]@qed-verein.de`, `...@lists.qed-verein.de` | `mail/qed.local/foo/`           | `foo@qed.local`           |
+| `foo[+ext]@qed-verein.de`, `...@lists.qed-verein.de` | `mail/qed-verein.de/foo/`       | `foo@qed-verein.de`       |
 | alles andere                                         | `mail/catchall.local/catchall/` | `catchall@catchall.local` |
 
 ## Maildir
