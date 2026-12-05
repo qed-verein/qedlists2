@@ -10,6 +10,8 @@ mynetworks = 0.0.0.0/0
 smtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination
 maillog_file = /dev/stdout
 
+# Send user+detail@ to the user@ mailbox
+recipient_delimiter = +
 # Treat every domain as a virtual mailbox domain and hand mail to dovecot's LMTP.
 virtual_mailbox_domains = pcre:/etc/postfix/any_domain.pcre
 virtual_alias_maps = pcre:/etc/postfix/virtual_alias.pcre
