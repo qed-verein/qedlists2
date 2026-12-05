@@ -43,6 +43,14 @@ impl ForwardableAddress for String {
     fn display(&self) -> String {
         todo!()
     }
+
+    fn try_from_address(_address: String) -> Option<Self> {
+        todo!()
+    }
+
+    fn try_from_name_and_address(_name: String, _address: String) -> Option<Self> {
+        todo!()
+    }
 }
 
 impl Mailinglist for MockMailinglist {
@@ -52,8 +60,8 @@ impl Mailinglist for MockMailinglist {
         self.supports_replies
     }
 
-    fn allows_sender(&self, address: Self::MailAddress) -> bool {
-        self.allowed_senders.contains(&address)
+    fn allows_sender(&self, address: &Self::MailAddress) -> bool {
+        self.allowed_senders.contains(address)
     }
 
     fn allows_replier(&self, address: Self::MailAddress) -> bool {
@@ -78,5 +86,9 @@ impl Mailinglist for MockMailinglist {
 
     fn reply_to_original(&self) -> bool {
         self.reply_to_original
+    }
+
+    fn moderators(&self) -> Vec<Self::MailAddress> {
+        todo!()
     }
 }

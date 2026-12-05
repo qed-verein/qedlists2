@@ -34,12 +34,14 @@ pub async fn query_mailinglist(
 
     let receivers = query_receivers(pool, result.id).await?;
     let senders = query_senders(pool, result.id).await?;
+    let moderators = query_moderators(pool, result.id).await?;
 
     Ok(QEDMailinglist {
         id: result.id,
         kind: kind,
         senders: AddressFilter::List(senders),
         receivers: receivers,
+        moderators: moderators,
         address: address,
     })
 }
@@ -65,6 +67,21 @@ async fn query_senders(
 ) -> Result<Vec<QEDMailAddress>, sqlx::error::Error> {
     let result = sqlx::query!(
         "SELECT email_address FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ? AND as_sender = 1",
+        id
+    ).fetch_all(pool).await?;
+
+    Ok(result
+        .into_iter()
+        .filter_map(|it| it.email_address.map(QEDMailAddress::init_no_name).flatten())
+        .collect::<Vec<QEDMailAddress>>())
+}
+
+async fn query_moderators(
+    pool: &MySqlPool,
+    id: i64,
+) -> Result<Vec<QEDMailAddress>, sqlx::error::Error> {
+    let result = sqlx::query!(
+        "SELECT email_address FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ? AND as_moderator = 1",
         id
     ).fetch_all(pool).await?;
 

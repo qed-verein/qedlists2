@@ -1,7 +1,7 @@
 use crate::logic::Action;
+use mail_parser::MessageParser;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
-use mail_parser::MessageParser;
 use tokio::sync::mpsc::Receiver;
 use tracing::info;
 

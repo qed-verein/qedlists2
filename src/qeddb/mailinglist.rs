@@ -39,6 +39,7 @@ pub(super) struct QEDMailinglist {
     pub kind: Kind,
     pub senders: AddressFilter,
     pub receivers: Vec<QEDMailAddress>,
+    pub moderators: Vec<QEDMailAddress>,
     pub address: QEDMailAddress,
 }
 
@@ -84,6 +85,14 @@ impl ForwardableAddress for QEDMailAddress {
     fn display(&self) -> String {
         format!("{} <{}@{}>", self.name, self.local_part, self.domain)
     }
+
+    fn try_from_address(address: String) -> Option<Self> {
+        QEDMailAddress::init_no_name(address)
+    }
+
+    fn try_from_name_and_address(name: String, address: String) -> Option<Self> {
+        QEDMailAddress::init(name, address)
+    }
 }
 
 impl PartialEq for QEDMailAddress {
@@ -103,7 +112,7 @@ impl Mailinglist for QEDMailinglist {
         }
     }
 
-    fn allows_sender(&self, address: Self::MailAddress) -> bool {
+    fn allows_sender(&self, address: &Self::MailAddress) -> bool {
         match &self.senders {
             AddressFilter::Anyone => true,
             AddressFilter::List(items) => items.contains(&address),
@@ -137,5 +146,9 @@ impl Mailinglist for QEDMailinglist {
             Kind::Manual | Kind::Participants | Kind::Exchange | Kind::Bulletin => false,
             Kind::Function | Kind::Orgas => true,
         }
+    }
+
+    fn moderators(&self) -> Vec<Self::MailAddress> {
+        return self.moderators.clone();
     }
 }
