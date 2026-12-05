@@ -32,7 +32,7 @@ impl Default for MockMailinglist {
 }
 
 impl ForwardableAddress for String {
-    fn get_identifier(&self) -> String {
+    fn get_identifier(&self) -> Option<String> {
         todo!()
     }
 
@@ -40,7 +40,7 @@ impl ForwardableAddress for String {
         todo!()
     }
 
-    fn display(&self) {
+    fn display(&self) -> String {
         todo!()
     }
 }
