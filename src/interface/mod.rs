@@ -10,8 +10,8 @@ pub trait ForwardableAddress: Sized + PartialEq<Self> {
     fn try_from_address(address: String) -> Option<Self>;
     fn try_from_name_and_address(name: String, address: String) -> Option<Self>;
 }
-pub trait Mailinglist {
-    type MailAddress: ForwardableAddress;
+pub trait Mailinglist: Sized  {
+    type MailAddress: ForwardableAddress+ Into<lettre::address::Address>;
     fn supports_replies(&self) -> bool;
     fn allows_sender(&self, address: &Self::MailAddress) -> bool;
     fn allows_replier(&self, address: Self::MailAddress) -> bool;

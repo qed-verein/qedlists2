@@ -115,7 +115,7 @@ where
         if mailing_list.supports_replies() {
             Self::handle_with_replies(mailing_list, headers, from)
         } else {
-            Ok(vec![Action::Forward {
+            Ok(vec![Action::Forward{
                 from: mailing_list.header_from_address(),
                 to: mailing_list.receivers(),
                 bcc: vec![],
