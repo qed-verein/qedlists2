@@ -131,6 +131,7 @@ impl App {
         };
         for path in paths {
             match handle_mail(&mailbox.list, &self.store, &self.sender, &path).await {
+                // todo: handle outcome accordingly (notify webmasters if stuff broke)
                 Ok(outcome) => info!("Handled {path:?}: {outcome:?}"),
                 Err(e) => error!("Could not handle {path:?}, will retry: {e}"),
             }

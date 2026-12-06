@@ -16,9 +16,6 @@ pub enum IdentStoreError {
 }
 
 /// Persistent storage of the originals we can reply to, in a sqlite database.
-///
-/// Every original gets a random ident that consists of lowercase ascii
-/// letters and digits, so it is safe to use in the local part of an address.
 /// Lookups are case-insensitive.
 #[derive(Debug, Clone)]
 pub struct IdentStore {

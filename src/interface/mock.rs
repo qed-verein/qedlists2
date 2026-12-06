@@ -1,8 +1,6 @@
 use crate::interface::{MailAddress, Mailinglist};
 use std::collections::HashSet;
 
-/// Simple in-memory mailinglist. The constructors mirror the list types
-/// described in `emails_v2.typ`.
 #[derive(Debug, Clone)]
 pub struct MockMailinglist {
     pub address: MailAddress,

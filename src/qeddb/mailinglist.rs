@@ -39,12 +39,10 @@ pub struct QEDMailinglist {
     pub display_name: String,
 }
 
-/// Returns the address of a list and the address it sends from. The title of
-/// a list is the local part of its address at [`LIST_DOMAIN`].
-///
-/// Mails of `-teilis` lists are sent from the orgas list (`-orgas` instead
-/// of `-teilis`) and legacy lists from `no-reply@`. All other lists send from
-/// their `public_email_address`.
+/// Given a title returns pair of (own address, address to use as from)
+/// Mostly twice <title>@lists.qed-verein.de
+/// For function: <title>@lists.qed-verein, title@qed-verein.de
+/// For participants: <veranstaltung>-teilis@lists, <veranstaltung>-orgas@lists
 pub fn list_addresses(kind: Kind, title: &str) -> Result<(MailAddress, MailAddress), Error> {
     let invalid = |address: &str| Error::InvalidAddress {
         address: address.to_string(),
@@ -78,7 +76,6 @@ pub fn list_addresses(kind: Kind, title: &str) -> Result<(MailAddress, MailAddre
 }
 
 impl QEDMailinglist {
-    /// Lists that are not answered by the list itself and are sent from `no-reply@`.
     fn is_legacy(&self) -> bool {
         matches!(self.kind, Kind::Manual | Kind::Bulletin)
     }

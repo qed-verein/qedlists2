@@ -12,7 +12,6 @@ pub enum RewriteError {
     HeaderName(#[from] header::InvalidHeaderName),
 }
 
-/// Information about the list needed for the `List-*` headers.
 pub struct ListInfo {
     pub address: MailAddress,
     pub owner: MailAddress,

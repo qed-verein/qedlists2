@@ -7,7 +7,7 @@ use mail_parser::MessageParser;
 use std::path::Path;
 use tracing::warn;
 
-/// What happened to a mail; it has been moved out of `new` accordingly.
+/// Result of mail handling
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Forwarded and moved to `cur`.

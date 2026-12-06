@@ -7,13 +7,15 @@ pub use address::{InvalidAddress, MailAddress};
 pub trait Mailinglist {
     /// The address mails to this list are sent to.
     fn address(&self) -> MailAddress;
-    /// Whether the receivers can reply to the list (via idents).
+    /// Whether the receivers can reply to this list (via idents).
     fn supports_replies(&self) -> bool;
-    /// Whether this address may send a mail to the list.
+    /// Whether the given address may send a mail to this list.
     fn allows_sender(&self, address: &MailAddress) -> bool;
-    /// Whether this address may reply on behalf of the list (only relevant if `supports_replies`).
+    /// Whether the given address may reply on behalf of the list (only relevant if `supports_replies`).
     fn allows_replier(&self, address: &MailAddress) -> bool;
+    /// The addresses which are notified if there is moderation to be done.
     fn moderators(&self) -> Vec<MailAddress>;
+    /// The receivers if a mail comes for this list.
     fn receivers(&self) -> Vec<MailAddress>;
     /// Display name when forwarding, `name` identifies the original sender.
     fn displayname(&self, name: &str) -> String;
