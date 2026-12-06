@@ -4,13 +4,14 @@ use std::vec::Vec;
 
 const NO_REPLY_ADDRESS: &str = "no-reply@qed-verein.de";
 const LIST_DOMAIN: &str = "lists.qed-verein.de";
+const DOMAIN: &str = "qed-verein.de";
 
 #[derive(Debug, Copy, Clone, sqlx::Type)]
 #[sqlx(type_name = "kind", rename_all = "snake_case")]
 pub enum Kind {
     Manual,
     Function,
-    Orgas,
+    Organizers,
     Participants,
     Exchange,
     Bulletin,
@@ -24,17 +25,10 @@ pub enum ModerationState {
 }
 
 #[derive(Debug, Clone)]
-pub enum AddressFilter {
-    Anyone,
-    List(Vec<MailAddress>),
-    Noone,
-}
-
-#[derive(Debug, Clone)]
 pub struct QEDMailinglist {
     pub id: i64,
     pub kind: Kind,
-    pub senders: AddressFilter,
+    pub senders: Vec<MailAddress>,
     pub receivers: Vec<MailAddress>,
     pub moderators: Vec<MailAddress>,
     pub moderation_state: ModerationState,
@@ -51,11 +45,7 @@ pub struct QEDMailinglist {
 /// Mails of `-teilis` lists are sent from the orgas list (`-orgas` instead
 /// of `-teilis`) and legacy lists from `no-reply@`. All other lists send from
 /// their `public_email_address`.
-pub fn list_addresses(
-    kind: Kind,
-    title: &str,
-    public_email_address: Option<&str>,
-) -> Result<(MailAddress, MailAddress), Error> {
+pub fn list_addresses(kind: Kind, title: &str) -> Result<(MailAddress, MailAddress), Error> {
     let invalid = |address: &str| Error::InvalidAddress {
         address: address.to_string(),
         name: title.to_string(),
@@ -78,9 +68,10 @@ pub fn list_addresses(
                 })?;
             on_list_domain(&format!("{base}-orgas"))?
         }
-        Kind::Function | Kind::Orgas | Kind::Exchange => {
-            let public = public_email_address.ok_or_else(|| Error::MissingAddress(title.into()))?;
-            MailAddress::new(public).map_err(|_| invalid(public))?
+        Kind::Organizers | Kind::Exchange => address.clone(),
+        Kind::Function => {
+            let address = format!("{title}@{DOMAIN}");
+            MailAddress::new(&address).map_err(|_| invalid(&address))?
         }
     };
     Ok((address, from_address))
@@ -99,18 +90,14 @@ impl Mailinglist for QEDMailinglist {
     }
 
     fn supports_replies(&self) -> bool {
-        matches!(self.kind, Kind::Function | Kind::Orgas)
+        matches!(self.kind, Kind::Function | Kind::Organizers)
     }
 
     fn allows_sender(&self, address: &MailAddress) -> bool {
         return match self.moderation_state {
             ModerationState::Never => true,
             ModerationState::Always => false,
-            ModerationState::UnknownSenders => match &self.senders {
-                AddressFilter::Anyone => true,
-                AddressFilter::List(items) => items.contains(address),
-                AddressFilter::Noone => false,
-            },
+            ModerationState::UnknownSenders => self.senders.contains(address),
         };
     }
 
@@ -128,7 +115,7 @@ impl Mailinglist for QEDMailinglist {
 
     fn displayname(&self, name: &str) -> String {
         match self.kind {
-            Kind::Function | Kind::Orgas | Kind::Exchange => {
+            Kind::Function | Kind::Organizers | Kind::Exchange => {
                 format!("{name} via {}", self.display_name)
             }
             Kind::Participants => self.display_name.clone(),
@@ -153,21 +140,21 @@ impl Mailinglist for QEDMailinglist {
 mod tests {
     use super::*;
 
-    fn addresses(kind: Kind, title: &str, public: Option<&str>) -> Result<(String, String), Error> {
-        list_addresses(kind, title, public).map(|(a, f)| (a.address(), f.address()))
+    fn addresses(kind: Kind, title: &str) -> Result<(String, String), Error> {
+        list_addresses(kind, title).map(|(a, f)| (a.address(), f.address()))
     }
 
     #[test]
     fn teilis_send_from_the_orgas_list() {
         assert_eq!(
-            addresses(Kind::Participants, "wuerzburg27-teilis", None).unwrap(),
+            addresses(Kind::Participants, "wuerzburg27-teilis").unwrap(),
             (
                 "wuerzburg27-teilis@lists.qed-verein.de".into(),
                 "wuerzburg27-orgas@lists.qed-verein.de".into()
             )
         );
         assert!(matches!(
-            addresses(Kind::Participants, "wuerzburg27", None),
+            addresses(Kind::Participants, "wuerzburg27"),
             Err(Error::InvalidTitle { .. })
         ));
     }
@@ -175,18 +162,21 @@ mod tests {
     #[test]
     fn other_lists() {
         assert_eq!(
-            addresses(Kind::Function, "vorstand", Some("vorstand@qed-verein.de")).unwrap(),
+            addresses(Kind::Function, "vorstand").unwrap(),
             (
                 "vorstand@lists.qed-verein.de".into(),
                 "vorstand@qed-verein.de".into()
             )
         );
-        assert!(matches!(
-            addresses(Kind::Orgas, "wuerzburg27-orgas", None),
-            Err(Error::MissingAddress(_))
-        ));
         assert_eq!(
-            addresses(Kind::Bulletin, "newsletter", None).unwrap(),
+            addresses(Kind::Organizers, "wuerzburg27-orgas").unwrap(),
+            (
+                "wuerzburg27-orgas@lists.qed-verein.de".into(),
+                "wuerzburg27-orgas@lists.qed-verein.de".into(),
+            )
+        );
+        assert_eq!(
+            addresses(Kind::Bulletin, "newsletter").unwrap(),
             (
                 "newsletter@lists.qed-verein.de".into(),
                 "no-reply@qed-verein.de".into()

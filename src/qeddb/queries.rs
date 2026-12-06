@@ -8,7 +8,7 @@ pub async fn query_mailinglist(
     name: String,
 ) -> Result<QEDMailinglist, super::error::Error> {
     let result = sqlx::query!(
-        r#"SELECT id, kind AS "kind: Kind", moderation_state AS "moderation_state: ModerationState", title, sender_display_name, public_email_address FROM mailinglists WHERE title = ?"#,
+        r#"SELECT id, kind AS "kind: Kind", moderation_state AS "moderation_state: ModerationState", title, sender_display_name FROM mailinglists WHERE title = ?"#,
         &name
     )
     .fetch_one(pool)
@@ -20,25 +20,19 @@ pub async fn query_mailinglist(
         .sender_display_name
         .ok_or(Error::MissingDisplayname(name.clone()))?;
 
-    let (address, from_address) =
-        list_addresses(kind, &name, result.public_email_address.as_deref())?;
+    let (address, from_address) = list_addresses(kind, &name)?;
 
     let receivers = query_receivers(pool, result.id).await?;
     let senders = query_senders(pool, result.id).await?;
     let moderators = query_moderators(pool, result.id).await?;
-
-    let senders = match kind {
-        Kind::Function | Kind::Orgas => AddressFilter::Anyone,
-        _ => AddressFilter::List(senders),
-    };
 
     Ok(QEDMailinglist {
         id: result.id,
         kind: kind,
         moderation_state: result.moderation_state,
         senders,
-        receivers: receivers,
-        moderators: moderators,
+        receivers,
+        moderators,
         address,
         from_address,
         display_name: displayname,
