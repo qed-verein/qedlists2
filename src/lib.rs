@@ -1,3 +1,4 @@
+pub mod handler;
 pub mod idents;
 pub mod interface;
 pub mod logic;

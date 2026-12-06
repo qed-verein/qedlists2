@@ -1,0 +1,323 @@
+use crate::interface::MailAddress;
+use crate::logic::{Forward, LIST_MARKER_HEADER};
+use lettre::address::Address;
+use lettre::message::header::{self, HeaderName, HeaderValue, Headers};
+use lettre::message::{Mailbox, Mailboxes};
+
+#[derive(Debug, thiserror::Error)]
+pub enum RewriteError {
+    #[error("Invalid address: {0}")]
+    Address(#[from] lettre::address::AddressError),
+    #[error("Invalid header name: {0}")]
+    HeaderName(#[from] header::InvalidHeaderName),
+}
+
+/// Information about the list needed for the `List-*` headers.
+pub struct ListInfo {
+    pub address: MailAddress,
+    pub owner: MailAddress,
+}
+
+/// Headers of the original that are replaced or have to go because we change the mail.
+fn is_dropped(name: &str) -> bool {
+    matches!(
+        name,
+        "from"
+            | "to"
+            | "cc"
+            | "bcc"
+            | "reply-to"
+            | "sender"
+            | "return-path"
+            | "delivered-to"
+            | "x-original-to"
+            | "x-original-from"
+            | "dkim-signature"
+            | "domainkey-signature"
+            | "precedence"
+            | "x-auto-response-suppress"
+    ) || name.starts_with("list-")
+        || name == LIST_MARKER_HEADER.to_ascii_lowercase()
+}
+
+pub fn to_address(address: &MailAddress) -> Result<Address, RewriteError> {
+    Ok(address.address_with_ident().parse()?)
+}
+
+pub fn to_mailbox(address: &MailAddress) -> Result<Mailbox, RewriteError> {
+    Ok(Mailbox::new(
+        address.display_name().map(str::to_string),
+        to_address(address)?,
+    ))
+}
+
+fn to_mailboxes(addresses: &[MailAddress]) -> Result<Mailboxes, RewriteError> {
+    addresses
+        .iter()
+        .map(to_mailbox)
+        .collect::<Result<Vec<_>, _>>()
+        .map(Mailboxes::from_iter)
+}
+
+/// Percent-encodes text for the query of a `mailto:` URL.
+fn mailto_encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (byte as char).to_string()
+            }
+            b' ' => "+".to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+/// The headers we add to a forwarded mail.
+fn new_headers(list: &ListInfo, forward: &Forward) -> Result<Headers, RewriteError> {
+    let mut headers = Headers::new();
+    headers.set(header::From::from(to_mailboxes(std::slice::from_ref(
+        &forward.from,
+    ))?));
+    if !forward.to.is_empty() {
+        headers.set(header::To::from(to_mailboxes(&forward.to)?));
+    }
+    if !forward.reply_to.is_empty() {
+        headers.set(header::ReplyTo::from(to_mailboxes(&forward.reply_to)?));
+    }
+
+    let mut raw = |name: &str, value: String| -> Result<(), RewriteError> {
+        headers.insert_raw(HeaderValue::new(
+            HeaderName::new_from_ascii(name.to_string())?,
+            value,
+        ));
+        Ok(())
+    };
+    let list_address = list.address.address();
+    let owner = list.owner.address();
+    let subject = |action: &str| {
+        format!(
+            "<mailto:{owner}?subject={action}+{}>",
+            mailto_encode(&list_address)
+        )
+    };
+    raw(
+        "X-Original-From",
+        to_mailbox(&forward.x_original_from)?.to_string(),
+    )?;
+    raw(LIST_MARKER_HEADER, list_address.to_ascii_lowercase())?;
+    raw("List-Owner", format!("<mailto:{owner}>"))?;
+    raw("List-Help", subject("Hilfe+zu"))?;
+    raw("List-Subscribe", subject("Eintragen+in"))?;
+    raw("List-Unsubscribe", subject("Austragen+aus"))?;
+    raw(
+        "List-Id",
+        format!(
+            "{} <{list_address}>",
+            list.address.local_part().to_uppercase()
+        ),
+    )?;
+    raw("List-Post", format!("<mailto:{list_address}>"))?;
+    raw("Precedence", "list".into())?;
+    raw("X-Auto-Response-Suppress", "All".into())?;
+    Ok(headers)
+}
+
+/// Splits a raw mail into the header lines and the body (starting after the empty line).
+fn split_mail(raw: &[u8]) -> (&[u8], &[u8]) {
+    let mut start = 0;
+    while start < raw.len() {
+        let end = raw[start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(raw.len(), |p| start + p + 1);
+        let line = &raw[start..end];
+        if line == b"\n" || line == b"\r\n" {
+            return (&raw[..start], &raw[end..]);
+        }
+        start = end;
+    }
+    (raw, &[])
+}
+
+/// Splits header lines into complete headers (including folded continuation lines).
+fn split_headers(block: &[u8]) -> Vec<&[u8]> {
+    let mut headers: Vec<&[u8]> = vec![];
+    let mut header_start = 0;
+    let mut line_start = 0;
+    while line_start < block.len() {
+        let line_end = block[line_start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(block.len(), |p| line_start + p + 1);
+        let continues = matches!(block[line_start], b' ' | b'\t');
+        if !continues && line_start > header_start {
+            headers.push(&block[header_start..line_start]);
+            header_start = line_start;
+        }
+        line_start = line_end;
+    }
+    if header_start < block.len() {
+        headers.push(&block[header_start..]);
+    }
+    headers
+}
+
+fn header_name(header: &[u8]) -> String {
+    let end = header
+        .iter()
+        .position(|&b| b == b':')
+        .unwrap_or(header.len());
+    String::from_utf8_lossy(&header[..end])
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn push_crlf(out: &mut Vec<u8>, data: &[u8]) {
+    let mut previous = 0;
+    for &byte in data {
+        if byte == b'\n' && previous != b'\r' {
+            out.push(b'\r');
+        }
+        out.push(byte);
+        previous = byte;
+    }
+}
+
+/// Builds the mail to send: the original with new addressing and `List-*`
+/// headers. Everything else (body, encoding, other headers) is kept as is.
+pub fn rewrite(raw: &[u8], list: &ListInfo, forward: &Forward) -> Result<Vec<u8>, RewriteError> {
+    let (header_block, body) = split_mail(raw);
+    let mut out = vec![];
+    for header in split_headers(header_block) {
+        if !is_dropped(&header_name(header)) {
+            push_crlf(&mut out, header);
+            if !out.ends_with(b"\n") {
+                out.extend_from_slice(b"\r\n");
+            }
+        }
+    }
+    out.extend_from_slice(new_headers(list, forward)?.to_string().as_bytes());
+    out.extend_from_slice(b"\r\n");
+    push_crlf(&mut out, body);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mail_parser::MessageParser;
+
+    fn addr(name: Option<&str>, address: &str) -> MailAddress {
+        MailAddress::new(address)
+            .unwrap()
+            .set_display_name(name.map(str::to_string))
+    }
+
+    fn list() -> ListInfo {
+        ListInfo {
+            address: addr(None, "wuerzburg27@lists.qed-verein.de"),
+            owner: addr(None, "webmaster@qed-verein.de"),
+        }
+    }
+
+    fn forward() -> Forward {
+        Forward {
+            from: addr(
+                Some("Jörg via Würzburg27"),
+                "wuerzburg27@lists.qed-verein.de",
+            )
+            .set_ident(Some("abc123".into())),
+            to: vec![addr(None, "a@qed-verein.de"), addr(None, "b@qed-verein.de")],
+            bcc: vec![addr(None, "secret@qed-verein.de")],
+            reply_to: vec![addr(Some("Re Ply"), "reply@example.org")],
+            x_original_from: addr(Some("Jörg"), "joerg@example.org"),
+            remember: None,
+        }
+    }
+
+    const MAIL: &[u8] = b"Return-Path: <joerg@example.org>\n\
+Delivered-To: wuerzburg27@lists.qed-verein.de\n\
+DKIM-Signature: v=1; a=rsa-sha256;\n\tb=abc\n\
+From: Joerg <joerg@example.org>\n\
+To: wuerzburg27@lists.qed-verein.de\n\
+Subject: =?UTF-8?Q?Gr=C3=BC=C3=9Fe?=\n\
+List-Id: old\n\
+Message-ID: <1@example.org>\n\
+\n\
+Hallo\nWelt\n.\n";
+
+    #[test]
+    fn rewrites_headers_and_keeps_the_rest() {
+        let out = rewrite(MAIL, &list(), &forward()).unwrap();
+        let text = String::from_utf8(out.clone()).unwrap();
+        assert!(
+            !text.replace("\r\n", "").contains('\n'),
+            "only CRLF: {text:?}"
+        );
+        assert!(text.ends_with("\r\n\r\nHallo\r\nWelt\r\n.\r\n"), "{text:?}");
+
+        let message = MessageParser::new().parse(&out).unwrap();
+        let headers = message.headers();
+        assert_eq!(headers.subject(), Some("Grüße"));
+        assert_eq!(headers.message_id(), Some("1@example.org"));
+        assert!(headers.get("Return-Path").is_none());
+        assert!(headers.get("Delivered-To").is_none());
+        assert!(headers.get("DKIM-Signature").is_none());
+        assert_eq!(headers.all("List-Id").count(), 1);
+
+        let from = headers.from().unwrap().first().unwrap();
+        assert_eq!(from.name(), Some("Jörg via Würzburg27"));
+        assert_eq!(
+            from.address(),
+            Some("wuerzburg27+abc123@lists.qed-verein.de")
+        );
+        let to: Vec<_> = headers
+            .to()
+            .unwrap()
+            .mailboxes()
+            .filter_map(|m| m.address().map(str::to_string))
+            .collect();
+        assert_eq!(to, ["a@qed-verein.de", "b@qed-verein.de"]);
+        let reply_to = headers.reply_to().unwrap().first().unwrap();
+        assert_eq!(reply_to.address(), Some("reply@example.org"));
+        assert!(!text.contains("secret@"));
+
+        let original_from = headers.get("X-Original-From").unwrap();
+        assert!(String::from_utf8_lossy(original_from.raw_value()).contains("joerg@example.org"));
+        assert!(
+            text.contains("List-Id: WUERZBURG27 <wuerzburg27@lists.qed-verein.de>\r\n"),
+            "{text:?}"
+        );
+        assert!(text.contains("List-Unsubscribe: <mailto:webmaster@qed-verein.de?subject=Austragen+aus+wuerzburg27%40lists.qed-verein.de>\r\n"), "{text:?}");
+        assert!(text.contains("List-Post: <mailto:wuerzburg27@lists.qed-verein.de>\r\n"));
+        assert!(text.contains("Precedence: list\r\n"));
+        assert!(text.contains("X-Qedlists-List: wuerzburg27@lists.qed-verein.de\r\n"));
+    }
+
+    #[test]
+    fn names_with_special_characters_survive() {
+        let mut forward = forward();
+        let name = "Max \"Mx\" Muster (max [at] example.org) via QED-Vorstand, Test";
+        forward.from = forward.from.set_display_name(Some(name.into()));
+        let out = rewrite(MAIL, &list(), &forward).unwrap();
+        let message = MessageParser::new().parse(&out).unwrap();
+        let from = message.headers().from().unwrap().first().unwrap();
+        assert_eq!(from.name(), Some(name));
+        assert_eq!(message.headers().from().unwrap().mailboxes().count(), 1);
+    }
+
+    #[test]
+    fn no_reply_to_header_if_empty() {
+        let mut forward = forward();
+        forward.reply_to.clear();
+        let out = rewrite(MAIL, &list(), &forward).unwrap();
+        let message = MessageParser::new().parse(&out).unwrap();
+        assert!(message.headers().reply_to().is_none());
+    }
+
+    #[test]
+    fn handles_mail_without_body() {
+        let out = rewrite(b"From: a@example.org\nSubject: x\n", &list(), &forward()).unwrap();
+        assert!(out.ends_with(b"\r\n\r\n"));
+    }
+}

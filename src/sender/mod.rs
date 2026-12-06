@@ -1,70 +1,79 @@
-use crate::interface::MailAddress;
-use crate::logic::Action;
-use mail_parser::MessageParser;
-use std::path::{Path, PathBuf};
-use lettre::message::Mailbox;
-use tokio::sync::mpsc::Receiver;
-use tracing::info;
+mod rewrite;
 
-/// handles smtp pool and all the other good lettre stuff
-pub struct Sender {
-    receiver: Receiver<(PathBuf, Vec<Action>)>,
+use crate::idents::{IdentStore, IdentStoreError};
+use crate::interface::{MailAddress, Mailinglist};
+use crate::logic::Forward;
+use lettre::address::Address;
+use lettre::transport::smtp::Error as SmtpError;
+use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
+use rewrite::{ListInfo, RewriteError, rewrite, to_address};
+
+#[derive(Debug, thiserror::Error)]
+pub enum SendError {
+    #[error(transparent)]
+    Store(#[from] IdentStoreError),
+    #[error(transparent)]
+    Rewrite(#[from] RewriteError),
+    #[error("Invalid envelope: {0}")]
+    Envelope(#[from] lettre::error::Error),
+    #[error("No recipients")]
+    NoRecipients,
+    #[error("SMTP error: {0}")]
+    Smtp(#[from] SmtpError),
 }
 
-fn to_mailbox(address: MailAddress) -> Mailbox {
-    let name = address.display_name().map(str::to_string);
-    let email = lettre::address::Address::new(address.local_part(), address.domain())
-        .expect("MailAddress should hold a valid address");
-    Mailbox::new(name, email)
+/// Sends forwarded mails via smtp. Stores the originals we want to be able to
+/// reply to.
+pub struct Sender {
+    transport: AsyncSmtpTransport<Tokio1Executor>,
+    store: IdentStore,
+    /// Used as envelope sender and in the `List-*` headers.
+    owner: MailAddress,
 }
 
 impl Sender {
-    pub fn new(receiver: Receiver<(PathBuf, Vec<Action>)>) -> Self {
-        Self { receiver }
+    pub fn new(host: &str, port: u16, owner: MailAddress, store: IdentStore) -> Self {
+        let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
+            .port(port)
+            .build();
+        Self {
+            transport,
+            store,
+            owner,
+        }
     }
 
-    pub async fn handle_mail(&self, path: impl AsRef<Path>, actions: Vec<Action>) {
-        let mail = tokio::fs::read(&path).await.unwrap();
-        let incoming_mail = MessageParser::new().parse(&mail).unwrap();
-        for action in actions {
-            match action {
-                Action::Forward { from, to, bcc, x_original_from, reply_to } => {
-                    let mut outgoing_mail = lettre::Message::builder().from(to_mailbox(from));
-                    for reply_to_address in reply_to {
-                        outgoing_mail = outgoing_mail.reply_to(to_mailbox(reply_to_address));
-                    }
-                    if let Some(x_original_from) = x_original_from {
-                        outgoing_mail = outgoing_mail.from(to_mailbox(x_original_from));
-                    }
-                    for to_address in to {
-                        outgoing_mail = outgoing_mail.to(to_mailbox(to_address));
-                    }
+    /// Forwards the raw mail as described by `forward`.
+    pub async fn forward(
+        &self,
+        list: &impl Mailinglist,
+        raw: &[u8],
+        mut forward: Forward,
+    ) -> Result<(), SendError> {
+        if let Some(original) = &forward.remember {
+            let ident = self.store.store(original).await?;
+            forward.from = forward.from.set_ident(Some(ident));
+        }
 
-                }
-                Action::HoldForModeration { .. } => {
-                    todo!(
-                        "probably throw a warning for now? still need to move it out of incoming I guess? later send control emails"
-                    )
-                }
-                Action::ForwardWithIdent { .. } => {
-                    todo!("create identifier and then handle the same as forward")
-                }
+        let info = ListInfo {
+            address: list.address(),
+            owner: self.owner.clone(),
+        };
+        let message = rewrite(raw, &info, &forward)?;
+
+        let mut recipients: Vec<Address> = vec![];
+        for address in forward.to.iter().chain(&forward.bcc) {
+            let address = to_address(address).map_err(SendError::from)?;
+            if !recipients.contains(&address) {
+                recipients.push(address);
             }
         }
-        let path = path.as_ref();
-    }
-    pub async fn run(mut self) {
-        loop {
-            let Some((path, action)) = self.receiver.recv().await else {
-                break;
-            };
-            self.handle_mail(&path, action).await;
-            // todo we should really handle this more gracefully
-            // todo also it would be nice to check that the paths at least generally exist on startup (even if it doesn't obsolete the error handling)
-            let mut target_path = path.parent().unwrap().parent().unwrap().to_path_buf();
-            target_path.push("cur");
-            tokio::fs::rename(&path, target_path).await.unwrap();
-            info!("Finished handling {path:?}");
+        dbg!(&recipients);
+        if recipients.is_empty() {
+            return Err(SendError::NoRecipients);
         }
+        let envelope = lettre::address::Envelope::new(Some(to_address(&self.owner)?), recipients)?;
+        self.transport.send_raw(&envelope, &message).await?;
+        Ok(())
     }
 }

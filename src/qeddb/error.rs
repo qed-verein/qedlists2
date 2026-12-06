@@ -6,8 +6,10 @@ pub enum Error {
     InvalidKind { kind: String, name: String },
     #[error("Missing displayname for mailinglist {0}")]
     MissingDisplayname(String),
-    #[error("Missing displayname for mailinglist {0}")]
+    #[error("Missing address for mailinglist {0}")]
     MissingAddress(String),
+    #[error("Title {title} of mailinglist does not end in -teilis")]
+    InvalidTitle { title: String },
     #[error("Invalid address {address} for mailinglist {name}")]
     InvalidAddress { address: String, name: String },
 }

@@ -23,27 +23,27 @@ pub async fn query_mailinglist(
         .sender_display_name
         .ok_or(Error::MissingDisplayname(name.clone()))?;
 
-    let email_address = result
-        .public_email_address
-        .ok_or(Error::MissingAddress(name.clone()))?;
-
-    let address =
-        MailAddress::with_name(displayname, &email_address).map_err(|_| Error::InvalidAddress {
-            address: email_address,
-            name: name.clone(),
-        })?;
+    let (address, from_address) =
+        list_addresses(kind, &name, result.public_email_address.as_deref())?;
 
     let receivers = query_receivers(pool, result.id).await?;
     let senders = query_senders(pool, result.id).await?;
     let moderators = query_moderators(pool, result.id).await?;
 
+    let senders = match kind {
+        Kind::Function | Kind::Orgas => AddressFilter::Anyone,
+        _ => AddressFilter::List(senders),
+    };
+
     Ok(QEDMailinglist {
         id: result.id,
         kind: kind,
-        senders: AddressFilter::List(senders),
+        senders,
         receivers: receivers,
         moderators: moderators,
-        address: address,
+        address,
+        from_address,
+        display_name: displayname,
     })
 }
 
@@ -62,10 +62,7 @@ async fn query_receivers(
         .collect::<Vec<MailAddress>>())
 }
 
-async fn query_senders(
-    pool: &MySqlPool,
-    id: i64,
-) -> Result<Vec<MailAddress>, sqlx::error::Error> {
+async fn query_senders(pool: &MySqlPool, id: i64) -> Result<Vec<MailAddress>, sqlx::error::Error> {
     let result = sqlx::query!(
         "SELECT email_address FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ? AND as_sender = 1",
         id

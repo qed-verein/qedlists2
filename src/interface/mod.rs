@@ -3,14 +3,24 @@ pub mod mock;
 
 pub use address::{InvalidAddress, MailAddress};
 
-pub trait Mailinglist: Sized {
+/// Everything the forwarding logic needs to know about a mailinglist.
+pub trait Mailinglist {
+    /// The address mails to this list are sent to.
+    fn address(&self) -> MailAddress;
+    /// Whether the receivers can reply to the list (via idents).
     fn supports_replies(&self) -> bool;
+    /// Whether this address may send a mail to the list.
     fn allows_sender(&self, address: &MailAddress) -> bool;
+    /// Whether this address may reply on behalf of the list (only relevant if `supports_replies`).
     fn allows_replier(&self, address: &MailAddress) -> bool;
     fn moderators(&self) -> Vec<MailAddress>;
     fn receivers(&self) -> Vec<MailAddress>;
-    fn displayname(&self, address: &MailAddress) -> String;
-    fn reply_displayname(&self, address: &MailAddress) -> String;
-    fn header_from_address(&self) -> MailAddress;
+    /// Display name when forwarding, `name` identifies the original sender.
+    fn displayname(&self, name: &str) -> String;
+    /// Display name when the list itself replies (only relevant if `supports_replies`).
+    fn reply_displayname(&self) -> String;
+    /// Address used in the `From` header.
+    fn from_address(&self) -> MailAddress;
+    /// Whether the original sender is set as `Reply-To`.
     fn reply_to_original(&self) -> bool;
 }

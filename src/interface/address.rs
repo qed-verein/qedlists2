@@ -68,6 +68,14 @@ impl MailAddress {
         }
     }
 
+    /// Name to show for a forwarded mail: the display name (or the local part
+    /// if there is none) followed by the address with `@` replaced, so mail
+    /// programs don't see a second address in the name.
+    pub fn attribution_name(&self) -> String {
+        let name = self.display_name().unwrap_or(&self.local_part);
+        format!("{name} ({})", self.address().replace('@', " [at] "))
+    }
+
     pub fn ident(&self) -> Option<&str> {
         self.ident.as_deref()
     }
@@ -149,6 +157,17 @@ mod tests {
             assert_eq!(addr.ident(), None);
             assert_eq!(addr.address(), input);
         }
+    }
+
+    #[test]
+    fn attribution_name_hides_the_at() {
+        let named = MailAddress::with_name("Offizielle Behörde", "spam@haxxor.com").unwrap();
+        assert_eq!(
+            named.attribution_name(),
+            "Offizielle Behörde (spam [at] haxxor.com)"
+        );
+        let unnamed = MailAddress::new("spam@haxxor.com").unwrap();
+        assert_eq!(unnamed.attribution_name(), "spam (spam [at] haxxor.com)");
     }
 
     #[test]

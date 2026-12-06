@@ -1,16 +1,25 @@
 use clap::Parser;
 use eyre::{Result, WrapErr};
-use qedlists2::interface::mock::MockMailinglist;
-use qedlists2::logic::Forwarder;
+use qedlists2::handler::handle_mail;
+use qedlists2::idents::IdentStore;
+use qedlists2::interface::{MailAddress, Mailinglist};
+use qedlists2::qeddb::mailinglist::QEDMailinglist;
+use qedlists2::qeddb::query_mailinglist;
 use qedlists2::scanner;
 use qedlists2::sender::Sender;
-use qedlists2::watcher::Watcher;
+use qedlists2::watcher::{MailboxWatcher, Watcher};
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use tokio::sync::mpsc::channel;
-use tracing::Level;
+use std::time::Duration;
+use tokio::sync::mpsc::{self, channel};
+use tracing::{Level, error, info, warn};
 use tracing_subscriber::FmtSubscriber;
 use tracing_subscriber::util::SubscriberInitExt;
+
+/// How often all mailboxes are scanned, even without being notified. This
+/// also retries mails that could not be sent.
+const RESCAN_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -25,7 +34,108 @@ struct Cli {
 
 #[derive(Deserialize, Default, clap::Args, Debug, Clone)]
 struct Settings {
+    /// Folder containing the mailboxes of the lists, expected in `<maildir>/<local part>`
+    #[arg(long)]
     maildir: Option<PathBuf>,
+    /// Connection URL of the qeddb (defaults to `DATABASE_URL`)
+    #[arg(long)]
+    database_url: Option<String>,
+    /// Sqlite file for the originals we can reply to (default: idents.sqlite)
+    #[arg(long)]
+    ident_db: Option<PathBuf>,
+    /// Smtp server used for sending (default: localhost)
+    #[arg(long)]
+    smtp_host: Option<String>,
+    /// Port of the smtp server (default: 25)
+    #[arg(long)]
+    smtp_port: Option<u16>,
+    /// Envelope sender and contact in the `List-*` headers (default: webmaster@qed-verein.de)
+    #[arg(long)]
+    owner_address: Option<String>,
+}
+
+impl Settings {
+    /// Takes the values of `self` and falls back to those of `fallback`.
+    fn or(self, fallback: Settings) -> Settings {
+        Settings {
+            maildir: self.maildir.or(fallback.maildir),
+            database_url: self.database_url.or(fallback.database_url),
+            ident_db: self.ident_db.or(fallback.ident_db),
+            smtp_host: self.smtp_host.or(fallback.smtp_host),
+            smtp_port: self.smtp_port.or(fallback.smtp_port),
+            owner_address: self.owner_address.or(fallback.owner_address),
+        }
+    }
+}
+
+struct ListMailbox {
+    list: QEDMailinglist,
+    /// The `new` folder of the mailbox of the list.
+    new: PathBuf,
+}
+
+/// All mailboxes we handle. Mailboxes are added while running, as soon as
+/// their folder shows up in the maildir.
+struct App {
+    pool: sqlx::MySqlPool,
+    maildir: PathBuf,
+    store: IdentStore,
+    sender: Sender,
+    trigger_sender: mpsc::Sender<usize>,
+    mailboxes: Vec<ListMailbox>,
+    known: HashMap<String, usize>,
+    /// Mailbox folders that are not (yet) a working mailinglist.
+    pending: HashSet<String>,
+}
+
+impl App {
+    /// Starts handling the mailbox folder `name`, if it belongs to a mailinglist.
+    async fn register(&mut self, name: &str) {
+        if self.known.contains_key(name) {
+            return;
+        }
+        let first_try = self.pending.insert(name.to_string());
+        let list = match query_mailinglist(&self.pool, name.to_string()).await {
+            Ok(list) => list,
+            Err(e) if first_try => {
+                warn!("Ignoring mailbox {name} for now: {e}");
+                return;
+            }
+            Err(_) => return,
+        };
+        let new = self.maildir.join(list.address().local_part()).join("new");
+        let id = self.mailboxes.len();
+        let watcher = match Watcher::new(new.clone(), self.trigger_sender.clone(), id) {
+            Ok(watcher) => watcher,
+            Err(e) => {
+                warn!("Could not watch {new:?}: {e}");
+                return;
+            }
+        };
+        tokio::spawn(watcher.run());
+        self.pending.remove(name);
+        self.known.insert(name.to_string(), id);
+        self.mailboxes.push(ListMailbox { list, new });
+        info!("Handling mailinglist {name}");
+        self.scan(id).await;
+    }
+
+    async fn scan(&self, id: usize) {
+        let mailbox = &self.mailboxes[id];
+        let paths = match scanner::scan(&mailbox.new).await {
+            Ok(paths) => paths,
+            Err(e) => {
+                error!("Could not scan {:?}: {e}", mailbox.new);
+                return;
+            }
+        };
+        for path in paths {
+            match handle_mail(&mailbox.list, &self.store, &self.sender, &path).await {
+                Ok(outcome) => info!("Handled {path:?}: {outcome:?}"),
+                Err(e) => error!("Could not handle {path:?}, will retry: {e}"),
+            }
+        }
+    }
 }
 
 #[tokio::main]
@@ -38,30 +148,69 @@ async fn main() -> Result<()> {
     subscriber.init();
 
     let cli = Cli::parse();
-    let settings: Settings = config::Config::builder()
+    let file_settings: Settings = config::Config::builder()
         .add_source(config::File::from(cli.config).required(false))
         .build()
         .and_then(|c| c.try_deserialize())
         .unwrap_or_default();
+    let settings = cli.settings.or(file_settings);
 
-    // todo: abstract this merging
-    let maildir = cli.settings.maildir.or(settings.maildir).unwrap();
+    let maildir = settings
+        .maildir
+        .ok_or_else(|| eyre::eyre!("No maildir configured"))?;
+    let database_url = settings
+        .database_url
+        .or_else(|| std::env::var("DATABASE_URL").ok())
+        .ok_or_else(|| eyre::eyre!("No database_url configured and DATABASE_URL is not set"))?;
+    let owner = MailAddress::new(
+        settings
+            .owner_address
+            .as_deref()
+            .unwrap_or("webmaster@qed-verein.de"),
+    )
+    .wrap_err("Invalid owner_address")?;
 
-    let mock = MockMailinglist::default();
-    let (trigger_sender, mut trigger_receiver) = channel(4);
-    trigger_sender
-        .send(())
+    let pool = sqlx::MySqlPool::connect(&database_url)
         .await
-        .wrap_err("Initial triggering of scan failed")?;
-    tokio::spawn(Watcher::new(maildir.join("new"), trigger_sender).run());
-    let (action_sender, action_receiver) = channel(4096);
-    tokio::spawn(Sender::new(action_receiver).run());
+        .wrap_err("Could not connect to the qeddb")?;
+    let store = IdentStore::open(settings.ident_db.unwrap_or("idents.sqlite".into())).await?;
+    let sender = Sender::new(
+        settings.smtp_host.as_deref().unwrap_or("localhost"),
+        settings.smtp_port.unwrap_or(25),
+        owner,
+        store.clone(),
+    );
 
-    while trigger_receiver.recv().await.is_some() {
-        for path in scanner::scan(maildir.join("new")).await {
-            let actions = Forwarder::process(mock.clone(), &path)?;
-            action_sender.send((path, actions)).await?;
+    let (trigger_sender, mut trigger_receiver) = channel(4);
+    let (discovered_sender, mut discovered_receiver) = channel(64);
+    let mailbox_watcher = MailboxWatcher::new(maildir.clone(), discovered_sender)
+        .wrap_err_with(|| format!("Could not watch {maildir:?}"))?;
+    tokio::spawn(mailbox_watcher.run());
+
+    let mut app = App {
+        pool,
+        maildir,
+        store,
+        sender,
+        trigger_sender,
+        mailboxes: vec![],
+        known: HashMap::new(),
+        pending: HashSet::new(),
+    };
+
+    let mut rescan = tokio::time::interval(RESCAN_INTERVAL);
+    loop {
+        tokio::select! {
+            Some(name) = discovered_receiver.recv() => app.register(&name).await,
+            Some(id) = trigger_receiver.recv() => app.scan(id).await,
+            _ = rescan.tick() => {
+                for name in app.pending.clone() {
+                    app.register(&name).await;
+                }
+                for id in 0..app.mailboxes.len() {
+                    app.scan(id).await;
+                }
+            }
         }
     }
-    Ok(())
 }

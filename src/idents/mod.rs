@@ -1,24 +1,32 @@
+use crate::interface::MailAddress;
+use crate::logic::StoredOriginal;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-const IDENT_LENGTH: usize = 12;
+pub const IDENT_LENGTH: usize = 12;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IdentStoreError {
     #[error("Database error: {0}")]
     Sqlx(#[from] sqlx::Error),
-    #[error("Path is not valid UTF-8: {0:?}")]
-    NonUtf8Path(PathBuf),
+    #[error("Stored address {0:?} is invalid")]
+    InvalidAddress(String),
 }
 
+/// Persistent storage of the originals we can reply to, in a sqlite database.
+///
+/// Every original gets a random ident that consists of lowercase ascii
+/// letters and digits, so it is safe to use in the local part of an address.
+/// Lookups are case-insensitive.
 #[derive(Debug, Clone)]
 pub struct IdentStore {
     pool: SqlitePool,
 }
 
 impl IdentStore {
+    /// Opens (and creates, if necessary) the sqlite database at `file`.
     pub async fn open(file: impl AsRef<Path>) -> Result<Self, IdentStoreError> {
         let options = SqliteConnectOptions::new()
             .filename(file)
@@ -26,11 +34,24 @@ impl IdentStore {
         Self::with_pool(SqlitePoolOptions::new().connect_with(options).await?).await
     }
 
+    /// Uses an existing pool and makes sure the tables exist.
     pub async fn with_pool(pool: SqlitePool) -> Result<Self, IdentStoreError> {
         sqlx::query(
-            "CREATE TABLE IF NOT EXISTS idents (
+            "CREATE TABLE IF NOT EXISTS originals (
                 ident TEXT NOT NULL PRIMARY KEY,
-                path TEXT NOT NULL UNIQUE
+                list TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT (unixepoch())
+            )",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS original_reply_to (
+                ident TEXT NOT NULL REFERENCES originals(ident) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                display_name TEXT,
+                address TEXT NOT NULL,
+                PRIMARY KEY (ident, position)
             )",
         )
         .execute(&pool)
@@ -38,47 +59,61 @@ impl IdentStore {
         Ok(Self { pool })
     }
 
-    pub async fn ident_for(&self, path: impl AsRef<Path>) -> Result<String, IdentStoreError> {
-        let path = path.as_ref();
-        let path_str = path
-            .to_str()
-            .ok_or_else(|| IdentStoreError::NonUtf8Path(path.to_path_buf()))?;
-        loop {
-            let existing: Option<String> =
-                sqlx::query_scalar("SELECT ident FROM idents WHERE path = ?")
-                    .bind(path_str)
-                    .fetch_optional(&self.pool)
-                    .await?;
-            if let Some(ident) = existing {
-                return Ok(ident);
-            }
+    /// Stores the original and returns its new ident.
+    pub async fn store(&self, original: &StoredOriginal) -> Result<String, IdentStoreError> {
+        let mut tx = self.pool.begin().await?;
+        let ident = loop {
             let ident = generate_ident();
-            let inserted = sqlx::query("INSERT OR IGNORE INTO idents (ident, path) VALUES (?, ?)")
-                .bind(&ident)
-                .bind(path_str)
-                .execute(&self.pool)
-                .await?;
+            let inserted =
+                sqlx::query("INSERT OR IGNORE INTO originals (ident, list) VALUES (?, ?)")
+                    .bind(&ident)
+                    .bind(&original.list)
+                    .execute(&mut *tx)
+                    .await?;
             if inserted.rows_affected() == 1 {
-                return Ok(ident);
+                break ident;
             }
+        };
+        for (position, address) in original.reply_to.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO original_reply_to (ident, position, display_name, address)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(&ident)
+            .bind(position as i64)
+            .bind(address.display_name())
+            .bind(address.address())
+            .execute(&mut *tx)
+            .await?;
         }
+        tx.commit().await?;
+        Ok(ident)
     }
 
-    pub async fn get(&self, ident: &str) -> Result<Option<PathBuf>, IdentStoreError> {
-        let path: Option<String> = sqlx::query_scalar("SELECT path FROM idents WHERE ident = ?")
-            .bind(ident.to_ascii_lowercase())
+    pub async fn get(&self, ident: &str) -> Result<Option<StoredOriginal>, IdentStoreError> {
+        let ident = ident.to_ascii_lowercase();
+        let list: Option<String> = sqlx::query_scalar("SELECT list FROM originals WHERE ident = ?")
+            .bind(&ident)
             .fetch_optional(&self.pool)
             .await?;
-        Ok(path.map(PathBuf::from))
-    }
-
-    pub async fn remove(&self, ident: &str) -> Result<Option<PathBuf>, IdentStoreError> {
-        let path: Option<String> =
-            sqlx::query_scalar("DELETE FROM idents WHERE ident = ? RETURNING path")
-                .bind(ident.to_ascii_lowercase())
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(path.map(PathBuf::from))
+        let Some(list) = list else {
+            return Ok(None);
+        };
+        let rows: Vec<(Option<String>, String)> = sqlx::query_as(
+            "SELECT display_name, address FROM original_reply_to WHERE ident = ? ORDER BY position",
+        )
+        .bind(&ident)
+        .fetch_all(&self.pool)
+        .await?;
+        let reply_to = rows
+            .into_iter()
+            .map(|(name, address)| {
+                MailAddress::new(&address)
+                    .map(|a| a.set_display_name(name))
+                    .map_err(|_| IdentStoreError::InvalidAddress(address))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Some(StoredOriginal { list, reply_to }))
     }
 }
 
@@ -91,6 +126,7 @@ fn generate_ident() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn temp_file(name: &str) -> PathBuf {
         let dir =
@@ -100,29 +136,39 @@ mod tests {
         dir.join("idents.sqlite")
     }
 
+    fn original() -> StoredOriginal {
+        StoredOriginal {
+            list: "vorstand@qed-verein.de".into(),
+            reply_to: vec![
+                MailAddress::with_name("Foo Bär", "foo@example.org").unwrap(),
+                MailAddress::new("bar@example.org").unwrap(),
+            ],
+        }
+    }
+
     #[tokio::test]
-    async fn generates_and_retrieves() {
+    async fn stores_and_retrieves() {
         let store = IdentStore::open(temp_file("retrieve")).await.unwrap();
-        let ident = store.ident_for("/mail/new/1").await.unwrap();
+        let ident = store.store(&original()).await.unwrap();
         assert_eq!(ident.len(), IDENT_LENGTH);
         assert!(ident.bytes().all(|b| ALPHABET.contains(&b)));
-        assert_eq!(
-            store.get(&ident).await.unwrap(),
-            Some(PathBuf::from("/mail/new/1"))
-        );
-        assert_eq!(
-            store.get(&ident.to_ascii_uppercase()).await.unwrap(),
-            Some(PathBuf::from("/mail/new/1"))
-        );
+
+        let loaded = store.get(&ident).await.unwrap().unwrap();
+        assert_eq!(loaded, original());
+        assert_eq!(loaded.reply_to[0].display_name(), Some("Foo Bär"));
+        assert_eq!(loaded.reply_to[1].display_name(), None);
+
+        let upper = store.get(&ident.to_ascii_uppercase()).await.unwrap();
+        assert_eq!(upper, Some(original()));
         assert_eq!(store.get("unknown").await.unwrap(), None);
     }
 
     #[tokio::test]
-    async fn same_path_same_ident_different_path_different_ident() {
-        let store = IdentStore::open(temp_file("same")).await.unwrap();
-        let a = store.ident_for("/mail/new/1").await.unwrap();
-        assert_eq!(a, store.ident_for("/mail/new/1").await.unwrap());
-        assert_ne!(a, store.ident_for("/mail/new/2").await.unwrap());
+    async fn every_store_gets_its_own_ident() {
+        let store = IdentStore::open(temp_file("unique")).await.unwrap();
+        let a = store.store(&original()).await.unwrap();
+        let b = store.store(&original()).await.unwrap();
+        assert_ne!(a, b);
     }
 
     #[tokio::test]
@@ -131,25 +177,10 @@ mod tests {
         let ident = IdentStore::open(&file)
             .await
             .unwrap()
-            .ident_for("/mail/new/1")
+            .store(&original())
             .await
             .unwrap();
         let store = IdentStore::open(&file).await.unwrap();
-        assert_eq!(
-            store.get(&ident).await.unwrap(),
-            Some(PathBuf::from("/mail/new/1"))
-        );
-    }
-
-    #[tokio::test]
-    async fn remove_deletes() {
-        let store = IdentStore::open(temp_file("remove")).await.unwrap();
-        let ident = store.ident_for("/mail/new/1").await.unwrap();
-        assert_eq!(
-            store.remove(&ident).await.unwrap(),
-            Some(PathBuf::from("/mail/new/1"))
-        );
-        assert_eq!(store.remove(&ident).await.unwrap(), None);
-        assert_eq!(store.get(&ident).await.unwrap(), None);
+        assert_eq!(store.get(&ident).await.unwrap(), Some(original()));
     }
 }
