@@ -5,7 +5,8 @@ use std::vec::Vec;
 const NO_REPLY_ADDRESS: &str = "no-reply@qed-verein.de";
 const LIST_DOMAIN: &str = "lists.qed-verein.de";
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, sqlx::Type)]
+#[sqlx(type_name = "kind", rename_all = "snake_case")]
 pub enum Kind {
     Manual,
     Function,
@@ -14,20 +15,12 @@ pub enum Kind {
     Exchange,
     Bulletin,
 }
-
-impl TryFrom<String> for Kind {
-    type Error = String;
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        match value.as_str() {
-            "manual" => Ok(Self::Manual),
-            "function" => Ok(Self::Function),
-            "orgas" => Ok(Self::Orgas),
-            "participants" => Ok(Self::Participants),
-            "exchange" => Ok(Self::Exchange),
-            "bulletin" => Ok(Self::Bulletin),
-            _ => Err(value),
-        }
-    }
+#[derive(Debug, Copy, Clone, sqlx::Type)]
+#[sqlx(type_name = "moderation_state", rename_all = "snake_case")]
+pub enum ModerationState {
+    Never,
+    Always,
+    UnknownSenders,
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +37,7 @@ pub struct QEDMailinglist {
     pub senders: AddressFilter,
     pub receivers: Vec<MailAddress>,
     pub moderators: Vec<MailAddress>,
+    pub moderation_state: ModerationState,
     /// The address mails to the list are sent to.
     pub address: MailAddress,
     /// The address used in the `From` header.
@@ -109,11 +103,15 @@ impl Mailinglist for QEDMailinglist {
     }
 
     fn allows_sender(&self, address: &MailAddress) -> bool {
-        match &self.senders {
-            AddressFilter::Anyone => true,
-            AddressFilter::List(items) => items.contains(address),
-            AddressFilter::Noone => false,
-        }
+        return match self.moderation_state {
+            ModerationState::Never => true,
+            ModerationState::Always => false,
+            ModerationState::UnknownSenders => match &self.senders {
+                AddressFilter::Anyone => true,
+                AddressFilter::List(items) => items.contains(address),
+                AddressFilter::Noone => false,
+            },
+        };
     }
 
     fn allows_replier(&self, address: &MailAddress) -> bool {

@@ -8,16 +8,13 @@ pub async fn query_mailinglist(
     name: String,
 ) -> Result<QEDMailinglist, super::error::Error> {
     let result = sqlx::query!(
-        "SELECT id, kind, title, sender_display_name, public_email_address FROM mailinglists WHERE title = ?",
+        r#"SELECT id, kind AS "kind: Kind", moderation_state AS "moderation_state: ModerationState", title, sender_display_name, public_email_address FROM mailinglists WHERE title = ?"#,
         &name
     )
     .fetch_one(pool)
     .await?;
 
-    let kind = Kind::try_from(result.kind).map_err(|it| Error::InvalidKind {
-        kind: it,
-        name: name.clone(),
-    })?;
+    let kind = result.kind;
 
     let displayname = result
         .sender_display_name
@@ -38,6 +35,7 @@ pub async fn query_mailinglist(
     Ok(QEDMailinglist {
         id: result.id,
         kind: kind,
+        moderation_state: result.moderation_state,
         senders,
         receivers: receivers,
         moderators: moderators,
