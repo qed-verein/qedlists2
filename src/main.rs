@@ -3,7 +3,7 @@ use eyre::{Result, WrapErr};
 use qedlists2::handler::handle_mail;
 use qedlists2::idents::IdentStore;
 use qedlists2::interface::{MailAddress, Mailinglist};
-use qedlists2::qeddb::mailinglist::QEDMailinglist;
+use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains, QEDMailinglist};
 use qedlists2::qeddb::query_mailinglist;
 use qedlists2::scanner;
 use qedlists2::sender::Sender;
@@ -49,9 +49,18 @@ struct Settings {
     /// Port of the smtp server (default: 25)
     #[arg(long)]
     smtp_port: Option<u16>,
-    /// Envelope sender and contact in the `List-*` headers (default: webmaster@qed-verein.de)
+    /// Envelope sender and contact in the `List-*` headers (default: webmaster@<domain>)
     #[arg(long)]
     owner_address: Option<String>,
+    /// Our domain (default: qed-verein.de)
+    #[arg(long)]
+    domain: Option<String>,
+    /// Our lists domain (default: lists.<domain>)
+    #[arg(long)]
+    list_domain: Option<String>,
+    /// No reply address (default: no-reply@<domain>)
+    #[arg(long)]
+    no_reply_address: Option<String>,
 }
 
 impl Settings {
@@ -64,6 +73,9 @@ impl Settings {
             smtp_host: self.smtp_host.or(fallback.smtp_host),
             smtp_port: self.smtp_port.or(fallback.smtp_port),
             owner_address: self.owner_address.or(fallback.owner_address),
+            domain: self.domain.or(fallback.domain),
+            list_domain: self.list_domain.or(fallback.list_domain),
+            no_reply_address: self.no_reply_address.or(fallback.no_reply_address),
         }
     }
 }
@@ -78,6 +90,7 @@ struct ListMailbox {
 /// their folder shows up in the maildir.
 struct App {
     pool: sqlx::MySqlPool,
+    domains: Domains,
     maildir: PathBuf,
     store: IdentStore,
     sender: Sender,
@@ -95,7 +108,7 @@ impl App {
             return;
         }
         let first_try = self.pending.insert(name.to_string());
-        let list = match query_mailinglist(&self.pool, name.to_string()).await {
+        let list = match query_mailinglist(&self.pool, name.to_string(), &self.domains).await {
             Ok(list) => list,
             Err(e) if first_try => {
                 warn!("Ignoring mailbox {name} for now: {e}");
@@ -163,13 +176,16 @@ async fn main() -> Result<()> {
         .database_url
         .or_else(|| std::env::var("DATABASE_URL").ok())
         .ok_or_else(|| eyre::eyre!("No database_url configured and DATABASE_URL is not set"))?;
-    let owner = MailAddress::new(
-        settings
-            .owner_address
-            .as_deref()
-            .unwrap_or("webmaster@qed-verein.de"),
-    )
-    .wrap_err("Invalid owner_address")?;
+    let domains = Domains::new(
+        settings.domain.as_deref().unwrap_or(DEFAULT_DOMAIN),
+        settings.list_domain.as_deref(),
+        settings.no_reply_address.as_deref(),
+    );
+    let owner = match settings.owner_address {
+        Some(address) => address,
+        None => format!("webmaster@{}", domains.domain),
+    };
+    let owner = MailAddress::new(&owner).wrap_err("Invalid owner_address")?;
 
     let pool = sqlx::MySqlPool::connect(&database_url)
         .await
@@ -190,6 +206,7 @@ async fn main() -> Result<()> {
 
     let mut app = App {
         pool,
+        domains,
         maildir,
         store,
         sender,

@@ -1,0 +1,38 @@
+# Example configuration for qedlists2.
+#
+# Copy to `config.toml` (the default path, changeable with `--config`).
+# Every option can also be given on the command line (e.g. `--maildir`),
+# which takes precedence over this file. Commented-out options show the
+# default; options without a default are required.
+
+# Folder containing the mailboxes of the lists, expected in
+# `<maildir>/<local part>/new`. Required.
+maildir = "/var/mail/lists"
+
+# Connection URL of the qeddb (MySQL).
+# Default: the `DATABASE_URL` environment variable.
+database_url = "mysql://user:password@localhost/qeddb"
+
+# Sqlite file for identification of original mails we can reply to.
+# ident_db = "idents.sqlite"
+
+# SMTP server used for sending.
+# smtp_host = "localhost"
+
+# Port of the SMTP server.
+# smtp_port = 25
+
+# Envelope sender and contact in the `List-*` headers.
+# Default: `webmaster@<domain>`
+# owner_address = "webmaster@qed-verein.de"
+
+# Domain of the function addresses (e.g. `vorstand@<domain>`).
+# domain = "qed-verein.de"
+
+# Domain the lists receive their mails on.
+# Default: `lists.<domain>`
+# list_domain = "lists.qed-verein.de"
+
+# Sender of lists that should not receive replies.
+# Default: `no-reply@<domain>`
+# no_reply_address = "no-reply@qed-verein.de"

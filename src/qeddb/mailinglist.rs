@@ -4,9 +4,38 @@ use crate::interface::{
 };
 use std::vec::Vec;
 
-const NO_REPLY_ADDRESS: &str = "no-reply@qed-verein.de";
-const LIST_DOMAIN: &str = "lists.qed-verein.de";
-const DOMAIN: &str = "qed-verein.de";
+pub const DEFAULT_DOMAIN: &str = "qed-verein.de";
+
+/// The domains and addresses the addresses of the lists are built from.
+#[derive(Debug, Clone)]
+pub struct Domains {
+    /// Domain for the function addresses, e.g. `qed-verein.de`.
+    pub domain: String,
+    /// Domain the lists receive their mails on, e.g. `lists.qed-verein.de`.
+    pub list_domain: String,
+    pub no_reply_address: String,
+}
+
+impl Domains {
+    /// Derives `list_domain` and `no_reply_address` from `domain`, unless given.
+    pub fn new(domain: &str, list_domain: Option<&str>, no_reply_address: Option<&str>) -> Domains {
+        Domains {
+            domain: domain.to_string(),
+            list_domain: list_domain
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("lists.{domain}")),
+            no_reply_address: no_reply_address
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("no-reply@{domain}")),
+        }
+    }
+}
+
+impl Default for Domains {
+    fn default() -> Domains {
+        Domains::new(DEFAULT_DOMAIN, None, None)
+    }
+}
 
 #[derive(Debug, Copy, Clone, sqlx::Type)]
 #[sqlx(type_name = "kind", rename_all = "snake_case")]
@@ -42,24 +71,27 @@ pub struct QEDMailinglist {
 }
 
 /// Given a title returns pair of (own address, address to use as from)
-/// Mostly twice <title>@lists.qed-verein.de
-/// For function: <title>@lists.qed-verein, title@qed-verein.de
-/// For participants: <veranstaltung>-teilis@lists, <veranstaltung>-orgas@lists
-pub fn list_addresses(kind: Kind, title: &str) -> Result<(MailAddress, MailAddress), Error> {
+/// Mostly twice <title>@<list domain>
+/// For function: <title>@<list domain>, <title>@<domain>
+/// For participants: <veranstaltung>-teilis@<list domain>, <veranstaltung>-orgas@<list domain>
+pub fn list_addresses(
+    kind: Kind,
+    title: &str,
+    domains: &Domains,
+) -> Result<(MailAddress, MailAddress), Error> {
     let invalid = |address: &str| Error::InvalidAddress {
         address: address.to_string(),
         name: title.to_string(),
     };
     let on_list_domain = |local_part: &str| {
-        let address = format!("{local_part}@{LIST_DOMAIN}");
+        let address = format!("{local_part}@{}", domains.list_domain);
         MailAddress::new(&address).map_err(|_| invalid(&address))
     };
 
     let address = on_list_domain(title)?;
     let from_address = match kind {
-        Kind::Manual | Kind::Bulletin => {
-            MailAddress::new(NO_REPLY_ADDRESS).expect("constant address is valid")
-        }
+        Kind::Manual | Kind::Bulletin => MailAddress::new(&domains.no_reply_address)
+            .map_err(|_| invalid(&domains.no_reply_address))?,
         Kind::Participants => {
             let base = title
                 .strip_suffix("-teilis")
@@ -70,7 +102,7 @@ pub fn list_addresses(kind: Kind, title: &str) -> Result<(MailAddress, MailAddre
         }
         Kind::Organizers | Kind::Exchange => address.clone(),
         Kind::Function => {
-            let address = format!("{title}@{DOMAIN}");
+            let address = format!("{title}@{}", domains.domain);
             MailAddress::new(&address).map_err(|_| invalid(&address))?
         }
     };
@@ -161,7 +193,26 @@ mod tests {
     use super::*;
 
     fn addresses(kind: Kind, title: &str) -> Result<(String, String), Error> {
-        list_addresses(kind, title).map(|(a, f)| (a.address(), f.address()))
+        list_addresses(kind, title, &Domains::default()).map(|(a, f)| (a.address(), f.address()))
+    }
+
+    #[test]
+    fn domains_are_configurable() {
+        let domains = Domains::new("example.org", None, None);
+        let (address, from) = list_addresses(Kind::Function, "vorstand", &domains).unwrap();
+        assert_eq!(address.address(), "vorstand@lists.example.org");
+        assert_eq!(from.address(), "vorstand@example.org");
+        let (_, from) = list_addresses(Kind::Bulletin, "news", &domains).unwrap();
+        assert_eq!(from.address(), "no-reply@example.org");
+
+        let domains = Domains::new(
+            "example.org",
+            Some("l.example.net"),
+            Some("nobody@example.net"),
+        );
+        let (address, from) = list_addresses(Kind::Manual, "news", &domains).unwrap();
+        assert_eq!(address.address(), "news@l.example.net");
+        assert_eq!(from.address(), "nobody@example.net");
     }
 
     #[test]
