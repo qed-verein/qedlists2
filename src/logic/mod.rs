@@ -1,5 +1,4 @@
-use crate::interface::{ForwardableAddress, Mailinglist};
-use lettre::error::Error::MissingFrom;
+use crate::interface::{MailAddress, Mailinglist};
 use mail_parser::Headers;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
@@ -11,12 +10,12 @@ pub struct Forwarder<M> {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
-pub enum Action<MailAddress> {
+pub enum Action {
     Forward {
         from: MailAddress,
         to: Vec<MailAddress>,
         bcc: Vec<MailAddress>,
-        reply_to: Option<MailAddress>,
+        reply_to: Vec<MailAddress>,
         x_original_from: Option<MailAddress>,
     },
     HoldForModeration {
@@ -40,22 +39,19 @@ where
     fn handle_with_replies(
         mailing_list: M,
         headers: Headers,
-        from: M::MailAddress,
-    ) -> Result<Vec<Action<<M as Mailinglist>::MailAddress>>, ProcessingError> {
-        match from.get_identifier() {
-            Some(ident) => {
-                if !mailing_list.allows_replier(from) {
+        from: MailAddress,
+    ) -> Result<Vec<Action>, ProcessingError> {
+        match from.ident() {
+            Some(_ident) => {
+                if !mailing_list.allows_replier(&from) {
                     return Ok(vec![Action::HoldForModeration {
                         moderator: mailing_list.moderators(),
                     }]);
                 }
                 let original = todo!("We need to get the orignal email");
-                // TODO: This is shit
-                let new_from = M::MailAddress::try_from_name_and_address(
-                    mailing_list.reply_displayname(from),
-                    mailing_list.header_from_address().display(),
-                )
-                .unwrap();
+                let new_from = mailing_list
+                    .header_from_address()
+                    .set_display_name(Some(mailing_list.reply_displayname(&from)));
                 Ok(vec![Action::Forward {
                     from: new_from,
                     to: original,
@@ -64,7 +60,7 @@ where
                         .into_iter()
                         .filter(|addr| *addr != from)
                         .collect(),
-                    reply_to: None,
+                    reply_to: vec![],
                     x_original_from: Some(from),
                 }])
             }
@@ -77,34 +73,29 @@ where
     pub fn process(
         mailing_list: M,
         headers: Headers,
-    ) -> Result<Vec<Action<<M as Mailinglist>::MailAddress>>, ProcessingError> {
+    ) -> Result<Vec<Action>, ProcessingError> {
+        let to_mail_address = |mbox: mail_parser::Mailbox| {
+            let address = mbox.address()?;
+            MailAddress::with_name(mbox.name().unwrap_or_default(), address).ok()
+        };
+
         let mut from_iter = headers
             .from()
             .ok_or(ProcessingError::MissingFrom)?
             .mailboxes()
-            .filter_map(|mbox| {
-                mbox.address()
-                    .map(|arg0: &str| M::MailAddress::try_from_address(arg0.into()))
-            })
-            .flatten();
+            .filter_map(to_mail_address);
 
         let from = from_iter.next().ok_or(ProcessingError::MissingFrom)?;
         if from_iter.next().is_some() {
             return Err(ProcessingError::MultipleFrom);
         }
 
-        let reply_to: Vec<_> = mailing_list
+        let reply_to = mailing_list
             .reply_to_original()
             .then_some(headers.reply_to())
             .flatten()
-            .map(|it| {
-                it.mailboxes().map(|mbox| {
-                    mbox.address()
-                        .map(|addr| M::MailAddress::try_from_address(addr.into()))
-                })
-            })
-            .iter()
-            .collect();
+            .map(|it| it.mailboxes().filter_map(to_mail_address).collect())
+            .unwrap_or_default();
 
         if !mailing_list.allows_sender(&from) {
             return Ok(vec![Action::HoldForModeration {
@@ -119,7 +110,7 @@ where
                 from: mailing_list.header_from_address(),
                 to: mailing_list.receivers(),
                 bcc: vec![],
-                reply_to: Some(reply_to),
+                reply_to,
                 x_original_from: Some(from),
             }])
         }

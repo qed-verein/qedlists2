@@ -1,5 +1,6 @@
 use super::error::Error;
 use super::mailinglist::*;
+use crate::interface::MailAddress;
 use sqlx::MySqlPool;
 
 pub async fn query_mailinglist(
@@ -27,7 +28,7 @@ pub async fn query_mailinglist(
         .ok_or(Error::MissingAddress(name.clone()))?;
 
     let address =
-        QEDMailAddress::init(displayname, email_address.clone()).ok_or(Error::InvalidAddress {
+        MailAddress::with_name(displayname, &email_address).map_err(|_| Error::InvalidAddress {
             address: email_address,
             name: name.clone(),
         })?;
@@ -49,7 +50,7 @@ pub async fn query_mailinglist(
 async fn query_receivers(
     pool: &MySqlPool,
     id: i64,
-) -> Result<Vec<QEDMailAddress>, sqlx::error::Error> {
+) -> Result<Vec<MailAddress>, sqlx::error::Error> {
     let result = sqlx::query!(
         "SELECT email_address FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ? AND as_receiver = 1",
         id
@@ -57,14 +58,14 @@ async fn query_receivers(
 
     Ok(result
         .into_iter()
-        .filter_map(|it| it.email_address.map(QEDMailAddress::init_no_name).flatten())
-        .collect::<Vec<QEDMailAddress>>())
+        .filter_map(|it| it.email_address.and_then(|a| MailAddress::new(&a).ok()))
+        .collect::<Vec<MailAddress>>())
 }
 
 async fn query_senders(
     pool: &MySqlPool,
     id: i64,
-) -> Result<Vec<QEDMailAddress>, sqlx::error::Error> {
+) -> Result<Vec<MailAddress>, sqlx::error::Error> {
     let result = sqlx::query!(
         "SELECT email_address FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ? AND as_sender = 1",
         id
@@ -72,14 +73,14 @@ async fn query_senders(
 
     Ok(result
         .into_iter()
-        .filter_map(|it| it.email_address.map(QEDMailAddress::init_no_name).flatten())
-        .collect::<Vec<QEDMailAddress>>())
+        .filter_map(|it| it.email_address.and_then(|a| MailAddress::new(&a).ok()))
+        .collect::<Vec<MailAddress>>())
 }
 
 async fn query_moderators(
     pool: &MySqlPool,
     id: i64,
-) -> Result<Vec<QEDMailAddress>, sqlx::error::Error> {
+) -> Result<Vec<MailAddress>, sqlx::error::Error> {
     let result = sqlx::query!(
         "SELECT email_address FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ? AND as_moderator = 1",
         id
@@ -87,6 +88,6 @@ async fn query_moderators(
 
     Ok(result
         .into_iter()
-        .filter_map(|it| it.email_address.map(QEDMailAddress::init_no_name).flatten())
-        .collect::<Vec<QEDMailAddress>>())
+        .filter_map(|it| it.email_address.and_then(|a| MailAddress::new(&a).ok()))
+        .collect::<Vec<MailAddress>>())
 }

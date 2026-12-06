@@ -1,3 +1,4 @@
+pub mod idents;
 pub mod interface;
 pub mod logic;
 pub mod scanner;

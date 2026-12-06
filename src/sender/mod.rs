@@ -1,37 +1,43 @@
+use crate::interface::MailAddress;
 use crate::logic::Action;
 use mail_parser::MessageParser;
-use std::fmt::Debug;
 use std::path::{Path, PathBuf};
-use lettre::address::Address;
 use lettre::message::Mailbox;
 use tokio::sync::mpsc::Receiver;
 use tracing::info;
 
 /// handles smtp pool and all the other good lettre stuff
-pub struct Sender<MA> {
-    receiver: Receiver<(PathBuf, Vec<Action<MA>>)>,
+pub struct Sender {
+    receiver: Receiver<(PathBuf, Vec<Action>)>,
 }
 
-impl<MA: Debug + Into<Address>> Sender<MA> {
-    pub fn new(receiver: Receiver<(PathBuf, Vec<Action<MA>>)>) -> Self {
+fn to_mailbox(address: MailAddress) -> Mailbox {
+    let name = address.display_name().map(str::to_string);
+    let email = lettre::address::Address::new(address.local_part(), address.domain())
+        .expect("MailAddress should hold a valid address");
+    Mailbox::new(name, email)
+}
+
+impl Sender {
+    pub fn new(receiver: Receiver<(PathBuf, Vec<Action>)>) -> Self {
         Self { receiver }
     }
 
-    pub async fn handle_mail(&self, path: impl AsRef<Path>, actions: Vec<Action<MA>>) {
+    pub async fn handle_mail(&self, path: impl AsRef<Path>, actions: Vec<Action>) {
         let mail = tokio::fs::read(&path).await.unwrap();
         let incoming_mail = MessageParser::new().parse(&mail).unwrap();
         for action in actions {
             match action {
-                Action::Forward { from, to, x_original_from, reply_to} => {
-                    let mut outgoing_mail = lettre::Message::builder().from(Mailbox::new(None, from.into()));
-                    if let Some(reply_to) = reply_to {
-                        outgoing_mail = outgoing_mail.reply_to(Mailbox::new(None, reply_to.into()));
+                Action::Forward { from, to, bcc, x_original_from, reply_to } => {
+                    let mut outgoing_mail = lettre::Message::builder().from(to_mailbox(from));
+                    for reply_to_address in reply_to {
+                        outgoing_mail = outgoing_mail.reply_to(to_mailbox(reply_to_address));
                     }
                     if let Some(x_original_from) = x_original_from {
-                        outgoing_mail = outgoing_mail.from(Mailbox::new(None, x_original_from.into()));
+                        outgoing_mail = outgoing_mail.from(to_mailbox(x_original_from));
                     }
                     for to_address in to {
-                        outgoing_mail = outgoing_mail.to(Mailbox::new(None, to_address.into()));
+                        outgoing_mail = outgoing_mail.to(to_mailbox(to_address));
                     }
 
                 }
