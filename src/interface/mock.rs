@@ -1,4 +1,4 @@
-use crate::interface::{MailAddress, Mailinglist};
+use crate::interface::{MailAddress, Mailinglist, SpamFilter};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
@@ -17,6 +17,7 @@ pub struct MockMailinglist {
     pub reply_display_name: String,
     pub from_address: MailAddress,
     pub reply_to_original: bool,
+    pub spam_filter: SpamFilter,
 }
 
 fn addr(address: &str) -> MailAddress {
@@ -43,6 +44,7 @@ impl MockMailinglist {
             reply_display_name: "QED-Vorstand".into(),
             from_address: addr("vorstand@qed-verein.de"),
             reply_to_original: false,
+            spam_filter: SpamFilter::DISABLED,
         }
     }
 
@@ -60,6 +62,7 @@ impl MockMailinglist {
             reply_display_name: String::new(),
             from_address: addr("wuerzburg27@lists.qed-verein.de"),
             reply_to_original: false,
+            spam_filter: SpamFilter::DISABLED,
         }
     }
 
@@ -78,6 +81,7 @@ impl MockMailinglist {
             reply_display_name: String::new(),
             from_address: addr("wuerzburg27-austausch@lists.qed-verein.de"),
             reply_to_original: false,
+            spam_filter: SpamFilter::DISABLED,
         }
     }
 
@@ -95,6 +99,7 @@ impl MockMailinglist {
             reply_display_name: String::new(),
             from_address: addr("no-reply@qed-verein.de"),
             reply_to_original: true,
+            spam_filter: SpamFilter::DISABLED,
         }
     }
 }
@@ -150,5 +155,9 @@ impl Mailinglist for MockMailinglist {
 
     fn reply_to_original(&self) -> bool {
         self.reply_to_original
+    }
+
+    fn spam_filter(&self) -> SpamFilter {
+        self.spam_filter
     }
 }

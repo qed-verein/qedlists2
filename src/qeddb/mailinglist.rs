@@ -1,5 +1,7 @@
 use super::error::Error;
-use crate::interface::{MailAddress, Mailinglist};
+use crate::interface::{
+    AuthPolicy, FilterAction, MailAddress, Mailinglist, SpamFilter, SpamPolicy,
+};
 use std::vec::Vec;
 
 const NO_REPLY_ADDRESS: &str = "no-reply@qed-verein.de";
@@ -130,6 +132,27 @@ impl Mailinglist for QEDMailinglist {
 
     fn reply_to_original(&self) -> bool {
         self.is_legacy()
+    }
+
+    fn spam_filter(&self) -> SpamFilter {
+        match self.kind {
+            Kind::Function => SpamFilter {
+                spf: AuthPolicy::RejectFail,
+                dmarc: AuthPolicy::RejectFail,
+                spam: SpamPolicy::Ignore,
+                action: FilterAction::Reject,
+            },
+            Kind::Manual
+            | Kind::Organizers
+            | Kind::Participants
+            | Kind::Exchange
+            | Kind::Bulletin => SpamFilter {
+                spf: AuthPolicy::RequirePass,
+                dmarc: AuthPolicy::RequirePass,
+                spam: SpamPolicy::RejectSpam,
+                action: FilterAction::Hold,
+            },
+        }
     }
 }
 

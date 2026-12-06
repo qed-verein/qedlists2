@@ -1,7 +1,12 @@
 pub mod address;
 pub mod mock;
+pub mod spam;
 
 pub use address::{InvalidAddress, MailAddress};
+pub use spam::{
+    AuthPolicy, AuthResult, CheckResults, FilterAction, SpamFilter, SpamPolicy, SpamResult,
+    Violation,
+};
 
 /// Everything the forwarding logic needs to know about a mailinglist.
 pub trait Mailinglist {
@@ -25,4 +30,6 @@ pub trait Mailinglist {
     fn from_address(&self) -> MailAddress;
     /// Whether the original sender is set as `Reply-To`.
     fn reply_to_original(&self) -> bool;
+    /// The spam filtering (SPF, DMARC, spam result) this list wants for incoming mails.
+    fn spam_filter(&self) -> SpamFilter;
 }

@@ -1,6 +1,8 @@
 use crate::idents::IDENT_LENGTH;
-use crate::interface::{MailAddress, Mailinglist};
+use crate::interface::{CheckResults, FilterAction, MailAddress, Mailinglist, Violation};
 use mail_parser::{HeaderName, Mailbox, Message};
+
+mod rspamd;
 
 /// Header that marks mails we already forwarded for a list, to detect loops.
 pub const LIST_MARKER_HEADER: &str = "X-Qedlists-List";
@@ -19,6 +21,8 @@ pub struct IncomingMail {
     pub reply_to: Vec<MailAddress>,
     /// Lists (see [`list_id`]) that already forwarded this mail.
     pub processed_by: Vec<String>,
+    /// The results of the SPF, DMARC and spam checks done by rspamd.
+    pub checks: CheckResults,
 }
 
 /// The part of a mail we need to remember to be able to reply to it later.
@@ -59,6 +63,8 @@ pub enum RejectReason {
     Loop,
     #[error("Address of the list is too long to add an ident")]
     AddressTooLong,
+    #[error("Mail filtered by the list's spam filter: {0}")]
+    SpamFilter(Violation),
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, thiserror::Error)]
@@ -136,6 +142,7 @@ impl IncomingMail {
             from,
             reply_to,
             processed_by,
+            checks: rspamd::parse_check_results(message),
         })
     }
 }
@@ -154,6 +161,12 @@ impl Forwarder {
         let list_id = list_id(list);
         if mail.processed_by.contains(&list_id) {
             return Action::Reject(RejectReason::Loop);
+        }
+        if let Some(violation) = list.spam_filter().evaluate(&mail.checks) {
+            return match list.spam_filter().action {
+                FilterAction::Hold => Self::hold(list),
+                FilterAction::Reject => Action::Reject(RejectReason::SpamFilter(violation)),
+            };
         }
         if !list.allows_sender(&mail.envelope_from) {
             return Self::hold(list);
@@ -241,6 +254,7 @@ impl Forwarder {
 mod tests {
     use super::*;
     use crate::interface::mock::MockMailinglist;
+    use crate::interface::{AuthPolicy, AuthResult, SpamFilter, SpamPolicy, SpamResult};
     use mail_parser::MessageParser;
 
     fn addr(address: &str) -> MailAddress {
@@ -254,6 +268,7 @@ mod tests {
             from: MailAddress::with_name("Max Muster", envelope_from).unwrap(),
             reply_to: vec![],
             processed_by: vec![],
+            checks: CheckResults::default(),
         }
     }
 
@@ -451,6 +466,85 @@ mod tests {
         assert_eq!(
             Forwarder::process(&list, &incoming, None),
             Action::Reject(RejectReason::Loop)
+        );
+    }
+
+    fn failing_checks() -> CheckResults {
+        CheckResults {
+            spf: AuthResult::Fail,
+            dmarc: AuthResult::Pass,
+            spam: SpamResult::Spam,
+        }
+    }
+
+    #[test]
+    fn mails_violating_the_spam_filter_are_held() {
+        let mut list = MockMailinglist::vorstand();
+        list.spam_filter = SpamFilter {
+            spf: AuthPolicy::RejectFail,
+            ..SpamFilter::DISABLED
+        };
+        let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        incoming.checks = failing_checks();
+        assert_eq!(
+            Forwarder::process(&list, &incoming, None),
+            Action::HoldForModeration {
+                moderators: list.moderators()
+            }
+        );
+    }
+
+    #[test]
+    fn mails_violating_the_spam_filter_can_be_rejected() {
+        let mut list = MockMailinglist::vorstand();
+        list.spam_filter = SpamFilter {
+            dmarc: AuthPolicy::RequirePass,
+            spam: SpamPolicy::RejectSpam,
+            action: FilterAction::Reject,
+            ..SpamFilter::DISABLED
+        };
+        let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        incoming.checks = failing_checks();
+        assert_eq!(
+            Forwarder::process(&list, &incoming, None),
+            Action::Reject(RejectReason::SpamFilter(Violation::Spam(SpamResult::Spam)))
+        );
+    }
+
+    #[test]
+    fn spam_filter_only_applies_to_enabled_checks() {
+        let list = MockMailinglist::vorstand();
+        let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        incoming.checks = failing_checks();
+        forward_of(&list, &incoming);
+    }
+
+    #[test]
+    fn missing_results_do_not_pass_a_strict_filter() {
+        let mut list = MockMailinglist::vorstand();
+        list.spam_filter = SpamFilter::default();
+        let incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        assert!(matches!(
+            Forwarder::process(&list, &incoming, None),
+            Action::HoldForModeration { .. }
+        ));
+    }
+
+    #[test]
+    fn parses_rspamd_results() {
+        let message = MessageParser::new()
+            .parse(
+                b"Return-Path: <a@b.c>\nDelivered-To: l@b.c\nFrom: a@b.c\n\
+Authentication-Results: mx; spf=pass; dmarc=fail\nX-Rspamd-Action: add header\n\nx",
+            )
+            .unwrap();
+        assert_eq!(
+            IncomingMail::parse(&message).unwrap().checks,
+            CheckResults {
+                spf: AuthResult::Pass,
+                dmarc: AuthResult::Fail,
+                spam: SpamResult::Spam,
+            }
         );
     }
 
