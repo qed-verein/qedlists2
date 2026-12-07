@@ -244,6 +244,9 @@ mod tests {
             .to_string();
         assert_eq!(ident.len(), 12, "{from_line}");
         assert!(request.data.ends_with("\r\nText\r\n"));
+        // receivers are only in the envelope, never in the headers
+        assert!(request.data.contains("To: vorstand@qed-verein.de\r\n"));
+        assert!(!request.data.contains("v1@") && !request.data.contains("v2@"));
 
         let recipient = format!("vorstand+{ident}@qed-verein.de");
         let path = deliver(
@@ -259,6 +262,12 @@ mod tests {
         assert_eq!(outcome, Outcome::Forwarded);
         let reply = s.sent.recv().await.unwrap();
         assert_eq!(reply.to, ["max@example.org", "v1@qed-verein.de"]);
+        assert!(
+            reply.data.contains("To: Max <max@example.org>\r\n"),
+            "{}",
+            reply.data
+        );
+        assert!(!reply.data.contains("v1@"), "{}", reply.data);
         assert!(
             reply
                 .data

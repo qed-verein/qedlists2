@@ -35,8 +35,11 @@ pub struct StoredOriginal {
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct Forward {
     pub from: MailAddress,
+    /// The addresses shown in the `To` header.
     pub to: Vec<MailAddress>,
-    pub bcc: Vec<MailAddress>,
+    /// The addresses the mail is delivered to (SMTP envelope). Never shown in
+    /// a header, so receivers do not see each other.
+    pub recipients: Vec<MailAddress>,
     pub reply_to: Vec<MailAddress>,
     pub x_original_from: MailAddress,
     /// If set, the original has to be stored and the resulting ident has to be
@@ -194,11 +197,11 @@ impl Forwarder {
 
         let from_with =
             |display_name: String| list.from_address().set_display_name(Some(display_name));
-        let forward = |from, to, bcc, reply_to, remember| {
+        let forward = |from, to, recipients, reply_to, remember| {
             Action::Forward(Forward {
                 from,
                 to,
-                bcc,
+                recipients,
                 reply_to,
                 x_original_from: mail.from.clone(),
                 remember,
@@ -212,13 +215,21 @@ impl Forwarder {
         };
         let forwarded_from = || from_with(list.displayname(&mail.from.attribution_name()));
 
+        let list_to = || vec![list.address()];
+
         if !list.supports_replies() {
             let reply_to = if list.reply_to_original() {
                 reply_address
             } else {
                 vec![]
             };
-            return forward(forwarded_from(), list.receivers(), vec![], reply_to, None);
+            return forward(
+                forwarded_from(),
+                list_to(),
+                list.receivers(),
+                reply_to,
+                None,
+            );
         }
 
         if ident.is_none() {
@@ -231,8 +242,8 @@ impl Forwarder {
             };
             return forward(
                 forwarded_from(),
+                list_to(),
                 list.receivers(),
-                vec![],
                 vec![],
                 Some(remember),
             );
@@ -252,9 +263,15 @@ impl Forwarder {
             Some(original) => forward(
                 from_with(list.reply_displayname()),
                 original.reply_to.clone(),
-                list.receivers()
-                    .into_iter()
-                    .filter(|receiver| *receiver != mail.envelope_from)
+                original
+                    .reply_to
+                    .iter()
+                    .cloned()
+                    .chain(
+                        list.receivers()
+                            .into_iter()
+                            .filter(|receiver| *receiver != mail.envelope_from),
+                    )
                     .collect(),
                 vec![],
                 None,
@@ -315,11 +332,11 @@ mod tests {
             forward.from.display_name(),
             Some("Max Muster (max [at] example.org) via QED-Vorstand")
         );
+        assert_eq!(addresses(&forward.to), ["vorstand@qed-verein.de"]);
         assert_eq!(
-            addresses(&forward.to),
+            addresses(&forward.recipients),
             ["v1@qed-verein.de", "v2@qed-verein.de"]
         );
-        assert!(forward.bcc.is_empty());
         assert!(forward.reply_to.is_empty());
         assert_eq!(forward.x_original_from, incoming.from);
         let remembered = forward.remember.unwrap();
@@ -353,7 +370,10 @@ mod tests {
         assert_eq!(forward.from.address(), "vorstand@qed-verein.de");
         assert_eq!(forward.from.display_name(), Some("QED-Vorstand"));
         assert_eq!(addresses(&forward.to), ["max@example.org"]);
-        assert_eq!(addresses(&forward.bcc), ["v2@qed-verein.de"]);
+        assert_eq!(
+            addresses(&forward.recipients),
+            ["max@example.org", "v2@qed-verein.de"]
+        );
         assert!(forward.remember.is_none());
     }
 
@@ -418,6 +438,10 @@ mod tests {
         assert_eq!(forward.from.display_name(), Some("Orgas Würzburg27"));
         assert_eq!(
             addresses(&forward.to),
+            ["wuerzburg27-teilis@lists.qed-verein.de"]
+        );
+        assert_eq!(
+            addresses(&forward.recipients),
             ["t1@qed-verein.de", "t2@qed-verein.de"]
         );
         assert!(forward.reply_to.is_empty());

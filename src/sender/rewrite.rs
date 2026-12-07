@@ -226,8 +226,11 @@ mod tests {
                 "wuerzburg27@lists.qed-verein.de",
             )
             .set_ident(Some("abc123".into())),
-            to: vec![addr(None, "a@qed-verein.de"), addr(None, "b@qed-verein.de")],
-            bcc: vec![addr(None, "secret@qed-verein.de")],
+            to: vec![addr(None, "wuerzburg27@lists.qed-verein.de")],
+            recipients: vec![
+                addr(None, "secret-a@qed-verein.de"),
+                addr(None, "secret-b@qed-verein.de"),
+            ],
             reply_to: vec![addr(Some("Re Ply"), "reply@example.org")],
             x_original_from: addr(Some("Jörg"), "joerg@example.org"),
             remember: None,
@@ -276,10 +279,10 @@ Hallo\nWelt\n.\n";
             .mailboxes()
             .filter_map(|m| m.address().map(str::to_string))
             .collect();
-        assert_eq!(to, ["a@qed-verein.de", "b@qed-verein.de"]);
+        assert_eq!(to, ["wuerzburg27@lists.qed-verein.de"]);
         let reply_to = headers.reply_to().unwrap().first().unwrap();
         assert_eq!(reply_to.address(), Some("reply@example.org"));
-        assert!(!text.contains("secret@"));
+        assert!(!text.contains("secret-"), "receivers leaked: {text:?}");
 
         let original_from = headers.get("X-Original-From").unwrap();
         assert!(String::from_utf8_lossy(original_from.raw_value()).contains("joerg@example.org"));

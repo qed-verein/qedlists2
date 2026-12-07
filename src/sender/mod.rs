@@ -133,8 +133,7 @@ impl Sender {
         };
         let message = rewrite(raw, &info, &forward)?;
 
-        let recipients = convert_addresses(forward.to.iter().chain(&forward.bcc))?;
-        dbg!(&recipients);
+        let recipients = convert_addresses(forward.recipients.iter())?;
 
         if recipients.is_empty() {
             return Err(SendError::NoRecipients);
