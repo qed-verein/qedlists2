@@ -6,7 +6,7 @@ use qedlists2::interface::{MailAddress, Mailinglist};
 use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains, QEDMailinglist};
 use qedlists2::qeddb::query_mailinglist;
 use qedlists2::scanner;
-use qedlists2::sender::Sender;
+use qedlists2::sender::{Sender, TransportConfig};
 use qedlists2::watcher::{MailboxWatcher, Watcher};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -20,6 +20,8 @@ use tracing_subscriber::util::SubscriberInitExt;
 /// How often all mailboxes are scanned, even without being notified. This
 /// also retries mails that could not be sent.
 const RESCAN_INTERVAL: Duration = Duration::from_secs(60);
+
+const DEFAULT_SMTP_URL: &str = "smtp://localhost:25";
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -43,12 +45,13 @@ struct Settings {
     /// Sqlite file for the originals we can reply to (default: idents.sqlite)
     #[arg(long)]
     ident_db: Option<PathBuf>,
-    /// Smtp server used for sending (default: localhost)
+    /// How mails are sent (default: smtp)
+    #[arg(long, value_enum)]
+    transport: Option<TransportKind>,
+    /// Smtp server used for sending if `transport` is `smtp`
+    /// (default: smtp://localhost:25)
     #[arg(long)]
-    smtp_host: Option<String>,
-    /// Port of the smtp server (default: 25)
-    #[arg(long)]
-    smtp_port: Option<u16>,
+    smtp_url: Option<String>,
     /// Envelope sender and contact in the `List-*` headers (default: webmaster@<domain>)
     #[arg(long)]
     owner_address: Option<String>,
@@ -70,12 +73,33 @@ impl Settings {
             maildir: self.maildir.or(fallback.maildir),
             database_url: self.database_url.or(fallback.database_url),
             ident_db: self.ident_db.or(fallback.ident_db),
-            smtp_host: self.smtp_host.or(fallback.smtp_host),
-            smtp_port: self.smtp_port.or(fallback.smtp_port),
+            transport: self.transport.or(fallback.transport),
+            smtp_url: self.smtp_url.or(fallback.smtp_url),
             owner_address: self.owner_address.or(fallback.owner_address),
             domain: self.domain.or(fallback.domain),
             list_domain: self.list_domain.or(fallback.list_domain),
             no_reply_address: self.no_reply_address.or(fallback.no_reply_address),
+        }
+    }
+}
+
+#[derive(Deserialize, clap::ValueEnum, Default, Debug, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum TransportKind {
+    /// Pipe mails to the local `sendmail` binary
+    Sendmail,
+    /// Send mails to the server given by `smtp_url`
+    #[default]
+    Smtp,
+}
+
+impl TransportKind {
+    fn into_config(self, smtp_url: Option<String>) -> TransportConfig {
+        match self {
+            TransportKind::Sendmail => TransportConfig::Sendmail,
+            TransportKind::Smtp => {
+                TransportConfig::Smtp(smtp_url.unwrap_or_else(|| DEFAULT_SMTP_URL.to_string()))
+            }
         }
     }
 }
@@ -186,17 +210,16 @@ async fn main() -> Result<()> {
         None => format!("webmaster@{}", domains.domain),
     };
     let owner = MailAddress::new(&owner).wrap_err("Invalid owner_address")?;
+    let transport = settings
+        .transport
+        .unwrap_or_default()
+        .into_config(settings.smtp_url);
 
     let pool = sqlx::MySqlPool::connect(&database_url)
         .await
         .wrap_err("Could not connect to the qeddb")?;
     let store = IdentStore::open(settings.ident_db.unwrap_or("idents.sqlite".into())).await?;
-    let sender = Sender::new(
-        settings.smtp_host.as_deref().unwrap_or("localhost"),
-        settings.smtp_port.unwrap_or(25),
-        owner,
-        store.clone(),
-    );
+    let sender = Sender::new(owner, store.clone(), transport).wrap_err("Invalid smtp_url")?;
 
     let (trigger_sender, mut trigger_receiver) = channel(4);
     let (discovered_sender, mut discovered_receiver) = channel(64);

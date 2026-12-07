@@ -16,11 +16,12 @@ database_url = "mysql://user:password@localhost/qeddb"
 # Sqlite file for identification of original mails we can reply to.
 # ident_db = "idents.sqlite"
 
-# SMTP server used for sending.
-# smtp_host = "localhost"
+# How mails are sent: "smtp" (to `smtp_url`) or "sendmail" (local binary).
+# transport = "smtp"
 
-# Port of the SMTP server.
-# smtp_port = 25
+# SMTP server used for sending, if `transport` is "smtp".
+# Use `smtps://` for TLS, or `smtp://...?tls=required` for STARTTLS.
+# smtp_url = "smtp://localhost:25"
 
 # Envelope sender and contact in the `List-*` headers.
 # Default: `webmaster@<domain>`

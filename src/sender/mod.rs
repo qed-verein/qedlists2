@@ -4,10 +4,11 @@ use crate::idents::{IdentStore, IdentStoreError};
 use crate::interface::{MailAddress, Mailinglist};
 use crate::logic::Forward;
 use crate::sender::rewrite::to_mailbox;
-use lettre::address::Address;
+use lettre::address::{Address, Envelope};
 use lettre::message::header::ContentType;
+use lettre::transport::sendmail::Error as SendmailError;
 use lettre::transport::smtp::Error as SmtpError;
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use lettre::{AsyncSendmailTransport, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use rewrite::{ListInfo, RewriteError, rewrite, to_address};
 
 #[derive(Debug, thiserror::Error)]
@@ -22,27 +23,69 @@ pub enum SendError {
     NoRecipients,
     #[error("SMTP error: {0}")]
     Smtp(#[from] SmtpError),
+    #[error("Sendmail error: {0}")]
+    Sendmail(#[from] SendmailError),
+}
+
+#[derive(Debug, Clone)]
+pub enum TransportConfig {
+    Sendmail,
+    Smtp(String),
+}
+
+enum Transport {
+    Sendmail(AsyncSendmailTransport<Tokio1Executor>),
+    Smtp(AsyncSmtpTransport<Tokio1Executor>),
+}
+
+impl Transport {
+    async fn send(&self, message: lettre::Message) -> Result<(), SendError> {
+        match self {
+            Transport::Sendmail(trp) => trp.send(message).await.map_err(SendError::Sendmail),
+            Transport::Smtp(trp) => trp.send(message).await.map_err(SendError::Smtp).map(|_| ()),
+        }
+    }
+    async fn send_raw(&self, envelope: &Envelope, email: &[u8]) -> Result<(), SendError> {
+        match self {
+            Transport::Sendmail(trp) => trp
+                .send_raw(envelope, email)
+                .await
+                .map_err(SendError::Sendmail),
+            Transport::Smtp(trp) => trp
+                .send_raw(envelope, email)
+                .await
+                .map_err(SendError::Smtp)
+                .map(|_| ()),
+        }
+    }
 }
 
 /// Sends forwarded mails via smtp. Stores the originals we want to be able to
 /// reply to.
 pub struct Sender {
-    transport: AsyncSmtpTransport<Tokio1Executor>,
+    transport: Transport,
     store: IdentStore,
     /// Used as envelope sender and in the `List-*` headers.
     owner: MailAddress,
 }
 
 impl Sender {
-    pub fn new(host: &str, port: u16, owner: MailAddress, store: IdentStore) -> Self {
-        let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
-            .port(port)
-            .build();
-        Self {
+    pub fn new(
+        owner: MailAddress,
+        store: IdentStore,
+        transport_config: TransportConfig,
+    ) -> Result<Self, SmtpError> {
+        let transport = match transport_config {
+            TransportConfig::Sendmail => Transport::Sendmail(AsyncSendmailTransport::new()),
+            TransportConfig::Smtp(url) => {
+                Transport::Smtp(AsyncSmtpTransport::<Tokio1Executor>::from_url(&url)?.build())
+            }
+        };
+        Ok(Self {
             transport,
             store,
             owner,
-        }
+        })
     }
     pub async fn send_text_mail(
         &self,

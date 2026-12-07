@@ -3,6 +3,8 @@ use crate::interface::{InvalidAddress, MailAddress, Mailinglist};
 use crate::logic::{Action, Forwarder, IncomingMail};
 use crate::scanner;
 use crate::sender::{SendError, Sender};
+#[cfg(test)]
+use crate::sender::TransportConfig;
 use mail_parser::MessageParser;
 use std::path::Path;
 use tracing::warn;
@@ -186,7 +188,8 @@ mod tests {
             .unwrap();
         let (port, sent) = fake_smtp().await;
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
-        let sender = Sender::new("127.0.0.1", port, owner, store.clone());
+        let transport = TransportConfig::Smtp(format!("smtp://127.0.0.1:{port}"));
+        let sender = Sender::new(owner, store.clone(), transport).unwrap();
         Setup {
             mailbox,
             store,
@@ -316,7 +319,8 @@ mod tests {
         let s = setup("smtp-down").await;
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
         // nothing listens on port 1
-        let sender = Sender::new("127.0.0.1", 1, owner, s.store.clone());
+        let transport = TransportConfig::Smtp("smtp://127.0.0.1:1".to_string());
+        let sender = Sender::new(owner, s.store.clone(), transport).unwrap();
         let list = MockMailinglist::teilis();
         let path = deliver(
             &s.mailbox,
