@@ -1,4 +1,3 @@
-use super::error::Error;
 use super::mailinglist::*;
 use crate::interface::MailAddress;
 use sqlx::MySqlPool;
@@ -17,9 +16,7 @@ pub async fn query_mailinglist(
 
     let kind = result.kind;
 
-    let displayname = result
-        .sender_display_name
-        .ok_or(Error::MissingDisplayname(name.clone()))?;
+    let displayname = result.sender_display_name.unwrap_or_else(|| name.clone());
 
     let (address, from_address) = list_addresses(kind, &name, domains)?;
 
