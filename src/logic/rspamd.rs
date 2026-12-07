@@ -166,8 +166,14 @@ mod tests {
             authentication_results(value);
             parse(&format!("Authentication-Results: {value}\n"));
         }
-        assert_eq!(parse("Authentication-Results: mx; spf=pass))); dmarc=fail\n").dmarc, AuthResult::Fail);
-        assert_eq!(parse("Authentication-Results: mx; spf=pass (unclosed; dmarc=fail\n").dmarc, AuthResult::None);
+        assert_eq!(
+            parse("Authentication-Results: mx; spf=pass))); dmarc=fail\n").dmarc,
+            AuthResult::Fail
+        );
+        assert_eq!(
+            parse("Authentication-Results: mx; spf=pass (unclosed; dmarc=fail\n").dmarc,
+            AuthResult::None
+        );
 
         let raw = b"Authentication-Results: mx; spf=\xff\xfe pass; dmarc=\xff\nFrom: a@b.c\n\nx";
         parse_check_results(&MessageParser::new().parse(&raw[..]).unwrap());
