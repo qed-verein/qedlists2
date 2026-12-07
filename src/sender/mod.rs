@@ -56,13 +56,16 @@ impl Sender {
             return Err(SendError::NoRecipients);
         }
 
-        let message = Message::builder()
+        let mut message_builder = Message::builder()
             .sender(to_mailbox(&self.owner)?)
             .from(to_mailbox(&sender)?)
             .subject(subject)
-            .header(ContentType::TEXT_PLAIN)
-            .body(content.to_owned())
-            .unwrap();
+            .header(ContentType::TEXT_PLAIN);
+        for recv in receivers {
+            message_builder = message_builder.bcc(to_mailbox(recv)?);
+        }
+
+        let message = message_builder.body(content.to_owned())?;
 
         self.transport.send(message).await?;
 
