@@ -4,7 +4,7 @@ use sqlx::MySqlPool;
 
 pub async fn query_mailinglist(
     pool: &MySqlPool,
-    name: String,
+    name: &str,
     domains: &Domains,
 ) -> Result<QEDMailinglist, super::error::Error> {
     let result = sqlx::query!(
@@ -16,7 +16,7 @@ pub async fn query_mailinglist(
 
     let kind = result.kind;
 
-    let displayname = result.sender_display_name.unwrap_or_else(|| name.clone());
+    let displayname = result.sender_display_name.unwrap_or_else(|| name.into());
 
     let (address, from_address) = list_addresses(kind, &name, domains)?;
 

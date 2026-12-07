@@ -3,7 +3,7 @@ use eyre::{Result, WrapErr};
 use qedlists2::handler::handle_mail;
 use qedlists2::idents::IdentStore;
 use qedlists2::interface::{MailAddress, Mailinglist};
-use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains, QEDMailinglist};
+use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains};
 use qedlists2::qeddb::query_mailinglist;
 use qedlists2::scanner;
 use qedlists2::sender::{Sender, TransportConfig};
@@ -105,7 +105,7 @@ impl TransportKind {
 }
 
 struct ListMailbox {
-    list: QEDMailinglist,
+    name: String,
     /// The `new` folder of the mailbox of the list.
     new: PathBuf,
 }
@@ -132,7 +132,7 @@ impl App {
             return;
         }
         let first_try = self.pending.insert(name.to_string());
-        let list = match query_mailinglist(&self.pool, name.to_string(), &self.domains).await {
+        let list = match query_mailinglist(&self.pool, name, &self.domains).await {
             Ok(list) => list,
             Err(e) if first_try => {
                 warn!("Ignoring mailbox {name} for now: {e}");
@@ -152,7 +152,10 @@ impl App {
         tokio::spawn(watcher.run());
         self.pending.remove(name);
         self.known.insert(name.to_string(), id);
-        self.mailboxes.push(ListMailbox { list, new });
+        self.mailboxes.push(ListMailbox {
+            name: name.into(),
+            new,
+        });
         info!("Handling mailinglist {name}");
         self.scan(id).await;
     }
@@ -166,8 +169,18 @@ impl App {
                 return;
             }
         };
+        if paths.len() == 0 {
+            return;
+        }
+        let list = match query_mailinglist(&self.pool, &mailbox.name, &self.domains).await {
+            Ok(list) => list,
+            Err(e) => {
+                error!("Couldn't query mailbox {} from database: {e}", mailbox.name);
+                return;
+            }
+        };
         for path in paths {
-            match handle_mail(&mailbox.list, &self.store, &self.sender, &path).await {
+            match handle_mail(&list, &self.store, &self.sender, &path).await {
                 // todo: handle outcome accordingly (notify webmasters if stuff broke)
                 Ok(outcome) => info!("Handled {path:?}: {outcome:?}"),
                 Err(e) => error!("Could not handle {path:?}, will retry: {e}"),
