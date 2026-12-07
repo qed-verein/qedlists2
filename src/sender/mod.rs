@@ -3,9 +3,11 @@ mod rewrite;
 use crate::idents::{IdentStore, IdentStoreError};
 use crate::interface::{MailAddress, Mailinglist};
 use crate::logic::Forward;
+use crate::sender::rewrite::to_mailbox;
 use lettre::address::Address;
+use lettre::message::header::ContentType;
 use lettre::transport::smtp::Error as SmtpError;
-use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
+use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use rewrite::{ListInfo, RewriteError, rewrite, to_address};
 
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +44,30 @@ impl Sender {
             owner,
         }
     }
+    pub async fn send_text_mail(
+        &self,
+        sender: MailAddress,
+        receivers: &[MailAddress],
+        subject: &str,
+        content: &str,
+    ) -> Result<(), SendError> {
+        let recipients = convert_addresses(receivers.iter())?;
+        if recipients.is_empty() {
+            return Err(SendError::NoRecipients);
+        }
+
+        let message = Message::builder()
+            .sender(to_mailbox(&self.owner)?)
+            .from(to_mailbox(&sender)?)
+            .subject(subject)
+            .header(ContentType::TEXT_PLAIN)
+            .body(content.to_owned())
+            .unwrap();
+
+        self.transport.send(message).await?;
+
+        Ok(())
+    }
 
     /// Forwards the raw mail as described by `forward`.
     pub async fn forward(
@@ -61,14 +87,9 @@ impl Sender {
         };
         let message = rewrite(raw, &info, &forward)?;
 
-        let mut recipients: Vec<Address> = vec![];
-        for address in forward.to.iter().chain(&forward.bcc) {
-            let address = to_address(address).map_err(SendError::from)?;
-            if !recipients.contains(&address) {
-                recipients.push(address);
-            }
-        }
+        let recipients = convert_addresses(forward.to.iter().chain(&forward.bcc))?;
         dbg!(&recipients);
+
         if recipients.is_empty() {
             return Err(SendError::NoRecipients);
         }
@@ -76,4 +97,17 @@ impl Sender {
         self.transport.send_raw(&envelope, &message).await?;
         Ok(())
     }
+}
+
+fn convert_addresses<'a>(
+    addresses: impl Iterator<Item = &'a MailAddress>,
+) -> Result<Vec<Address>, SendError> {
+    let mut result: Vec<Address> = vec![];
+    for address in addresses {
+        let converted = to_address(address).map_err(SendError::from)?;
+        if !result.contains(&converted) {
+            result.push(converted)
+        }
+    }
+    Ok(result)
 }

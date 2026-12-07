@@ -1,5 +1,5 @@
 use crate::idents::{IdentStore, IdentStoreError};
-use crate::interface::Mailinglist;
+use crate::interface::{InvalidAddress, MailAddress, Mailinglist};
 use crate::logic::{Action, Forwarder, IncomingMail};
 use crate::scanner;
 use crate::sender::{SendError, Sender};
@@ -21,6 +21,8 @@ pub enum Outcome {
 /// Errors that leave the mail in `new`, so it is tried again later.
 #[derive(Debug, thiserror::Error)]
 pub enum HandleError {
+    #[error(transparent)]
+    Address(#[from] InvalidAddress),
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -64,6 +66,18 @@ pub async fn handle_mail(
         }
         Action::HoldForModeration { moderators } => {
             // todo: send control mails to the moderators
+            // This is only a dummy impl for testing purposes
+            sender
+                .send_text_mail(
+                    MailAddress::with_name("Control", "control@lists.qed-verein.de")?,
+                    &moderators,
+                    "Mail held for moderation",
+                    &format!(
+                        "There is a mail held for moderation:\nEnvelope From:{}\nFrom: {}\nTo: {}",
+                        incoming.envelope_from, incoming.from, incoming.recipient
+                    ),
+                )
+                .await?;
             warn!("Holding {path:?} for moderation by {moderators:?}");
             scanner::move_to(path, "hold").await?;
             Ok(Outcome::Held)
