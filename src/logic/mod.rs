@@ -47,7 +47,10 @@ pub struct Forward {
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Action {
     Forward(Forward),
-    HoldForModeration { moderators: Vec<MailAddress> },
+    HoldForModeration {
+        moderators: Vec<MailAddress>,
+        reason: ModerationReason,
+    },
     Reject(RejectReason),
 }
 
@@ -63,6 +66,16 @@ pub enum RejectReason {
     Loop,
     #[error("Address of the list is too long to add an ident")]
     AddressTooLong,
+    #[error("Mail filtered by the list's spam filter: {0}")]
+    SpamFilter(Violation),
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, thiserror::Error)]
+pub enum ModerationReason {
+    #[error("Invalid replier: {0}")]
+    InvalidReplier(MailAddress),
+    #[error("Invalid sender: {0}")]
+    InvalidSender(MailAddress),
     #[error("Mail filtered by the list's spam filter: {0}")]
     SpamFilter(Violation),
 }
@@ -164,12 +177,15 @@ impl Forwarder {
         }
         if let Some(violation) = list.spam_filter().evaluate(&mail.checks) {
             return match list.spam_filter().action {
-                FilterAction::Hold => Self::hold(list),
+                FilterAction::Hold => Self::hold(list, ModerationReason::SpamFilter(violation)),
                 FilterAction::Reject => Action::Reject(RejectReason::SpamFilter(violation)),
             };
         }
         if !list.allows_sender(&mail.envelope_from) {
-            return Self::hold(list);
+            return Self::hold(
+                list,
+                ModerationReason::InvalidSender(mail.envelope_from.clone()),
+            );
         }
         let ident = mail.recipient.ident();
         if ident.is_some() && !list.supports_replies() {
@@ -223,7 +239,10 @@ impl Forwarder {
         }
 
         if !list.allows_replier(&mail.envelope_from) {
-            return Self::hold(list);
+            return Self::hold(
+                list,
+                ModerationReason::InvalidReplier(mail.envelope_from.clone()),
+            );
         }
         match original {
             None => Action::Reject(RejectReason::UnknownIdent),
@@ -243,9 +262,10 @@ impl Forwarder {
         }
     }
 
-    fn hold(list: &impl Mailinglist) -> Action {
+    fn hold(list: &impl Mailinglist, reason: ModerationReason) -> Action {
         Action::HoldForModeration {
             moderators: list.moderators(),
+            reason: reason,
         }
     }
 }
@@ -348,7 +368,8 @@ mod tests {
         assert_eq!(
             Forwarder::process(&list, &incoming, Some(&original)),
             Action::HoldForModeration {
-                moderators: list.moderators.clone()
+                moderators: list.moderators.clone(),
+                reason: ModerationReason::InvalidReplier(addr("evil@example.org"))
             }
         );
     }
@@ -489,7 +510,8 @@ mod tests {
         assert_eq!(
             Forwarder::process(&list, &incoming, None),
             Action::HoldForModeration {
-                moderators: list.moderators()
+                moderators: list.moderators(),
+                reason: ModerationReason::SpamFilter(Violation::Spf(AuthResult::Fail))
             }
         );
     }

@@ -2,9 +2,9 @@ use crate::idents::{IdentStore, IdentStoreError};
 use crate::interface::{InvalidAddress, MailAddress, Mailinglist};
 use crate::logic::{Action, Forwarder, IncomingMail};
 use crate::scanner;
-use crate::sender::{SendError, Sender};
 #[cfg(test)]
 use crate::sender::TransportConfig;
+use crate::sender::{SendError, Sender};
 use mail_parser::MessageParser;
 use std::path::Path;
 use tracing::warn;
@@ -66,7 +66,7 @@ pub async fn handle_mail(
             scanner::move_to(path, "cur").await?;
             Ok(Outcome::Forwarded)
         }
-        Action::HoldForModeration { moderators } => {
+        Action::HoldForModeration { moderators, reason } => {
             // todo: send control mails to the moderators
             // This is only a dummy impl for testing purposes
             sender
@@ -75,7 +75,7 @@ pub async fn handle_mail(
                     &moderators,
                     "Mail held for moderation",
                     &format!(
-                        "There is a mail held for moderation:\nEnvelope From:{}\nFrom: {}\nTo: {}",
+                        "There is a mail held for moderation:\nEnvelope From:{}\nFrom: {}\nTo: {}\nReason{reason}",
                         incoming.envelope_from, incoming.from, incoming.recipient
                     ),
                 )
