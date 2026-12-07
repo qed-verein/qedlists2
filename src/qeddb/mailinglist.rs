@@ -120,6 +120,13 @@ impl Mailinglist for QEDMailinglist {
         self.address.clone()
     }
 
+    fn public_address(&self) -> MailAddress {
+        match self.kind {
+            Kind::Function => self.from_address.clone(),
+            _ => self.address.clone(),
+        }
+    }
+
     fn supports_replies(&self) -> bool {
         matches!(self.kind, Kind::Function | Kind::Organizers)
     }
@@ -228,6 +235,35 @@ mod tests {
             addresses(Kind::Participants, "wuerzburg27"),
             Err(Error::InvalidTitle { .. })
         ));
+    }
+
+    fn list(kind: Kind, title: &str) -> QEDMailinglist {
+        let (address, from_address) = list_addresses(kind, title, &Domains::default()).unwrap();
+        QEDMailinglist {
+            id: 1,
+            kind,
+            senders: vec![],
+            receivers: vec![],
+            moderators: vec![],
+            moderation_state: ModerationState::Never,
+            address,
+            from_address,
+            display_name: title.to_string(),
+        }
+    }
+
+    #[test]
+    fn public_address_of_function_lists_is_on_the_main_domain() {
+        let public = |kind, title| list(kind, title).public_address().address();
+        assert_eq!(public(Kind::Function, "vorstand"), "vorstand@qed-verein.de");
+        assert_eq!(
+            public(Kind::Participants, "wuerzburg27-teilis"),
+            "wuerzburg27-teilis@lists.qed-verein.de"
+        );
+        assert_eq!(
+            public(Kind::Bulletin, "newsletter"),
+            "newsletter@lists.qed-verein.de"
+        );
     }
 
     #[test]

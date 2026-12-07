@@ -12,6 +12,10 @@ pub use spam::{
 pub trait Mailinglist {
     /// The address mails to this list are sent to.
     fn address(&self) -> MailAddress;
+    /// The address people know the list by, shown as `To` of forwarded mails.
+    fn public_address(&self) -> MailAddress {
+        self.address()
+    }
     /// Whether the receivers can reply to this list (via idents).
     fn supports_replies(&self) -> bool;
     /// Whether the given address may send a mail to this list.

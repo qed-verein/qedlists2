@@ -215,7 +215,7 @@ impl Forwarder {
         };
         let forwarded_from = || from_with(list.displayname(&mail.from.attribution_name()));
 
-        let list_to = || vec![list.address()];
+        let list_to = || vec![list.public_address()];
 
         if !list.supports_replies() {
             let reply_to = if list.reply_to_original() {
