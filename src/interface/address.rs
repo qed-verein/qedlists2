@@ -1,6 +1,12 @@
 use std::fmt::{Display, Formatter};
 use std::hash::{Hash, Hasher};
 
+/// Longest display name (in characters) we show in an attribution.
+/// A long display name could be an attempt to hide the actual the
+/// relevant part (the mail address and reply-to) by pushing them
+/// so far to the right that it's cut off by the mail program.
+const MAX_NAME_CHARS: usize = 40;
+
 #[derive(Debug, Clone)]
 pub struct MailAddress {
     display_name: Option<String>,
@@ -72,8 +78,35 @@ impl MailAddress {
     /// if there is none) followed by the address with `@` replaced, so mail
     /// programs don't see a second address in the name.
     pub fn attribution_name(&self) -> String {
+        format!("{} ({})", self.short_name(), self.obfuscated())
+    }
+
+    /// Like [`Self::attribution_name`], but also shows where replies go if
+    /// that is not this address: `Name (from [at] a.org -> reply [at] b.org)`.
+    pub fn attribution_name_replying_to(&self, reply_target: &MailAddress) -> String {
+        if reply_target == self {
+            return self.attribution_name();
+        }
+        format!(
+            "{} ({} -> {})",
+            self.short_name(),
+            self.obfuscated(),
+            reply_target.obfuscated()
+        )
+    }
+
+    fn short_name(&self) -> String {
         let name = self.display_name().unwrap_or(&self.local_part);
-        format!("{name} ({})", self.address().replace('@', " [at] "))
+        if name.chars().count() <= MAX_NAME_CHARS {
+            return name.to_string();
+        }
+        let short: String = name.chars().take(MAX_NAME_CHARS).collect();
+        format!("{}...", short.trim_end())
+    }
+
+    /// The address with `@` replaced by ` [at] `.
+    fn obfuscated(&self) -> String {
+        self.address().replace('@', " [at] ")
     }
 
     pub fn ident(&self) -> Option<&str> {
@@ -168,6 +201,35 @@ mod tests {
         );
         let unnamed = MailAddress::new("spam@haxxor.com").unwrap();
         assert_eq!(unnamed.attribution_name(), "spam (spam [at] haxxor.com)");
+    }
+
+    #[test]
+    fn attribution_name_shortens_long_names() {
+        let long = MailAddress::with_name(format!("Ä{}  b", "x".repeat(38)), "a@b.c").unwrap();
+        assert_eq!(
+            long.attribution_name(),
+            format!("Ä{}... (a [at] b.c)", "x".repeat(38))
+        );
+        let exact = MailAddress::with_name("y".repeat(40), "a@b.c").unwrap();
+        assert_eq!(
+            exact.attribution_name(),
+            format!("{} (a [at] b.c)", "y".repeat(40))
+        );
+    }
+
+    #[test]
+    fn attribution_name_shows_a_different_reply_target() {
+        let from = MailAddress::with_name("Max", "max@example.org").unwrap();
+        let other = MailAddress::with_name("Someone", "other@example.net").unwrap();
+        assert_eq!(
+            from.attribution_name_replying_to(&other),
+            "Max (max [at] example.org -> other [at] example.net)"
+        );
+        let same = MailAddress::with_name("Other Name", "MAX@example.org").unwrap();
+        assert_eq!(
+            from.attribution_name_replying_to(&same),
+            "Max (max [at] example.org)"
+        );
     }
 
     #[test]

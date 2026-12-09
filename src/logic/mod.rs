@@ -236,12 +236,18 @@ impl Forwarder {
             if list.from_address().local_part().len() + 1 + IDENT_LENGTH > MAX_LOCAL_PART_LENGTH {
                 return Action::Reject(RejectReason::AddressTooLong);
             }
+            // Replies go to a single Reply-To, otherwise to From.
+            let reply_target = match mail.reply_to.as_slice() {
+                [single] => single.clone(),
+                _ => mail.from.clone(),
+            };
+            let name = mail.from.attribution_name_replying_to(&reply_target);
             let remember = StoredOriginal {
                 list: list_id,
-                reply_to: reply_address,
+                reply_to: vec![reply_target],
             };
             return forward(
-                forwarded_from(),
+                from_with(list.displayname(&name)),
                 list_to(),
                 list.receivers(),
                 vec![],
@@ -345,14 +351,46 @@ mod tests {
     }
 
     #[test]
-    fn new_request_remembers_reply_to_instead_of_from() {
+    fn new_request_remembers_reply_to_and_shows_it() {
+        let list = MockMailinglist::vorstand();
+        let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        incoming.reply_to = vec![addr("a@example.org")];
+        let forward = forward_of(&list, &incoming);
+        assert_eq!(
+            forward.from.display_name(),
+            Some("Max Muster (max [at] example.org -> a [at] example.org) via QED-Vorstand")
+        );
+        assert_eq!(
+            addresses(&forward.remember.unwrap().reply_to),
+            ["a@example.org"]
+        );
+    }
+
+    #[test]
+    fn new_request_with_reply_to_equal_to_from_looks_as_usual() {
+        let list = MockMailinglist::vorstand();
+        let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        incoming.reply_to = vec![MailAddress::with_name("Other", "MAX@example.org").unwrap()];
+        let forward = forward_of(&list, &incoming);
+        assert_eq!(
+            forward.from.display_name(),
+            Some("Max Muster (max [at] example.org) via QED-Vorstand")
+        );
+    }
+
+    #[test]
+    fn new_request_with_multiple_reply_to_replies_to_from() {
         let list = MockMailinglist::vorstand();
         let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
         incoming.reply_to = vec![addr("a@example.org"), addr("b@example.org")];
-        let forward = forward(Forwarder::process(&list, &incoming, None));
+        let forward = forward_of(&list, &incoming);
+        assert_eq!(
+            forward.from.display_name(),
+            Some("Max Muster (max [at] example.org) via QED-Vorstand")
+        );
         assert_eq!(
             addresses(&forward.remember.unwrap().reply_to),
-            ["a@example.org", "b@example.org"]
+            ["max@example.org"]
         );
     }
 
