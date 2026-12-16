@@ -189,7 +189,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 ### `List-*`-Header
 
 - **Code:** `new_headers` (`src/sender/rewrite.rs`)
-- **Was/Wieso:** Damit können Mailprogramme Listenfunktionen anbieten (Hilfe, Austragen, an die Liste antworten) und nach Listen filtern. Die `mailto:`-Links enthalten einen prozent-encodeten Betreff.
+- **Was/Wieso:** Damit können Mailprogramme Listenfunktionen anbieten (Hilfe, Austragen, an die Liste antworten) und nach Listen filtern. Die `mailto:`-Links enthalten einen prozent-encodeten Betreff. Die Kennung in `List-Id` ist keine Adresse, sondern hat nach RFC2919 die Form `<label>.<namespace>` (ohne `@`). Wir nehmen den Local Part der Listenadresse als Label und ihre Domain als Namespace, z.B. `<wuerzburg27.lists.qed-verein.de>`.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc2369 (`List-Help`, `List-Subscribe`, `List-Unsubscribe`, `List-Post`, `List-Owner`)
   - https://www.rfc-editor.org/rfc/rfc2919 (`List-Id`)
@@ -245,7 +245,6 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 Beim Sammeln dieser Infos sind ein paar Dinge zur Verbesserung aufgefalle:
 
-- **`List-Id` entspricht nicht RFC 2919.** RFC 2919 verlangt eine Kennung wie `<wuerzburg27.lists.qed-verein.de>` (ohne `@`). Wir schreiben `<wuerzburg27@lists.qed-verein.de>`.
 - **Mails mit leerem Absender (`Return-Path: <>`) werden abgelehnt.** So kommen Bounces an (RFC 5321, Abschnitt 4.5.5). Da unser Envelope-Absender der Owner ist, sollten Bounces von Listenmails die Listen ohnehin nicht erreichen, aber wir müssen eventuell die Owner-Adresse besonders betrachten.
 - **Kein One-Click-Austragen.** Gmail und Yahoo verlangen von Massenversendern (über 5000 Mails am Tag an Gmail) `List-Unsubscribe` mit einem HTTPS-Link plus `List-Unsubscribe-Post` (RFC 8058). Das ist deutlich mehr, als der QED verschickt, der CdE könnte aber dahin kommen?
   - https://www.rfc-editor.org/rfc/rfc8058

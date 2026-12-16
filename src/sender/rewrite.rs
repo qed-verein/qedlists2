@@ -71,6 +71,10 @@ fn mailto_encode(text: &str) -> String {
         .collect()
 }
 
+fn list_id(address: &MailAddress) -> String {
+    format!("{}.{}", address.local_part(), address.domain())
+}
+
 /// The headers we add to a forwarded mail.
 fn new_headers(list: &ListInfo, forward: &Forward) -> Result<Headers, RewriteError> {
     let mut headers = Headers::new();
@@ -111,8 +115,9 @@ fn new_headers(list: &ListInfo, forward: &Forward) -> Result<Headers, RewriteErr
     raw(
         "List-Id",
         format!(
-            "{} <{list_address}>",
-            list.address.local_part().to_uppercase()
+            "{} <{}>",
+            list.address.local_part().to_uppercase(),
+            list_id(&list.address)
         ),
     )?;
     raw("List-Post", format!("<mailto:{list_address}>"))?;
@@ -287,7 +292,7 @@ Hallo\nWelt\n.\n";
         let original_from = headers.get("X-Original-From").unwrap();
         assert!(String::from_utf8_lossy(original_from.raw_value()).contains("joerg@example.org"));
         assert!(
-            text.contains("List-Id: WUERZBURG27 <wuerzburg27@lists.qed-verein.de>\r\n"),
+            text.contains("List-Id: WUERZBURG27 <wuerzburg27.lists.qed-verein.de>\r\n"),
             "{text:?}"
         );
         assert!(text.contains("List-Unsubscribe: <mailto:webmaster@qed-verein.de?subject=Austragen+aus+wuerzburg27%40lists.qed-verein.de>\r\n"), "{text:?}");
