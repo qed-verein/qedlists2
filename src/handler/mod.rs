@@ -1,7 +1,7 @@
 use crate::idents::{IdentStore, IdentStoreError};
 use crate::interface::{InvalidAddress, MailAddress, Mailinglist};
 use crate::logic::{Action, Forwarder, IncomingMail};
-use crate::scanner;
+use crate::scanner::{self, MailFolder};
 #[cfg(test)]
 use crate::sender::TransportConfig;
 use crate::sender::{SendError, Sender};
@@ -43,14 +43,14 @@ pub async fn handle_mail(
     let raw = tokio::fs::read(path).await?;
     let Some(message) = MessageParser::new().parse(&raw) else {
         warn!("Rejecting {path:?}: could not be parsed");
-        scanner::move_to(path, "rejected").await?;
+        scanner::move_to(path, MailFolder::Rejected).await?;
         return Ok(Outcome::Rejected);
     };
     let incoming = match IncomingMail::parse(&message) {
         Ok(incoming) => incoming,
         Err(e) => {
             warn!("Rejecting {path:?}: {e}");
-            scanner::move_to(path, "rejected").await?;
+            scanner::move_to(path, MailFolder::Rejected).await?;
             return Ok(Outcome::Rejected);
         }
     };
@@ -63,7 +63,7 @@ pub async fn handle_mail(
     match Forwarder::process(list, &incoming, original.as_ref()) {
         Action::Forward(forward) => {
             sender.forward(list, &raw, forward).await?;
-            scanner::move_to(path, "cur").await?;
+            scanner::move_to(path, MailFolder::Cur).await?;
             Ok(Outcome::Forwarded)
         }
         Action::HoldForModeration { moderators, reason } => {
@@ -81,13 +81,13 @@ pub async fn handle_mail(
                 )
                 .await?;
             warn!("Holding {path:?} for moderation by {moderators:?}");
-            scanner::move_to(path, "hold").await?;
+            scanner::move_to(path, MailFolder::Hold).await?;
             Ok(Outcome::Held)
         }
         Action::Reject(reason) => {
             // todo: send an info mail to the webmaster
             warn!("Rejecting {path:?}: {reason}");
-            scanner::move_to(path, "rejected").await?;
+            scanner::move_to(path, MailFolder::Rejected).await?;
             Ok(Outcome::Rejected)
         }
     }
@@ -182,7 +182,7 @@ mod tests {
         let mailbox =
             std::env::temp_dir().join(format!("qedlists2-handler-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&mailbox);
-        std::fs::create_dir_all(mailbox.join("new")).unwrap();
+        std::fs::create_dir_all(mailbox.join(MailFolder::New)).unwrap();
         let store = IdentStore::open(mailbox.join("idents.sqlite"))
             .await
             .unwrap();
@@ -205,7 +205,7 @@ mod tests {
         recipient: &str,
         from: &str,
     ) -> PathBuf {
-        let path = mailbox.join("new").join(name);
+        let path = mailbox.join(MailFolder::New).join(name);
         let mail = format!(
             "Return-Path: <{envelope_from}>\nDelivered-To: {recipient}\nFrom: {from}\nTo: {recipient}\nSubject: Hallo\n\nText\n"
         );
@@ -229,7 +229,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outcome, Outcome::Forwarded);
-        assert!(s.mailbox.join("cur/1").exists() && !path.exists());
+        assert!(s.mailbox.join(MailFolder::Cur).join("1:2,").exists() && !path.exists());
 
         let request = s.sent.recv().await.unwrap();
         assert_eq!(request.from, "webmaster@qed-verein.de");
@@ -295,7 +295,7 @@ mod tests {
                 .unwrap(),
             Outcome::Held
         );
-        assert!(s.mailbox.join("hold/held").exists());
+        assert!(s.mailbox.join(MailFolder::Hold).join("held").exists());
 
         let path = deliver(
             &s.mailbox,
@@ -310,9 +310,9 @@ mod tests {
                 .unwrap(),
             Outcome::Rejected
         );
-        assert!(s.mailbox.join("rejected/ident").exists());
+        assert!(s.mailbox.join(MailFolder::Rejected).join("ident").exists());
 
-        let path = s.mailbox.join("new/garbage");
+        let path = s.mailbox.join(MailFolder::New).join("garbage");
         std::fs::write(&path, "no headers at all").unwrap();
         assert_eq!(
             handle_mail(&list, &s.store, &s.sender, &path)
@@ -320,7 +320,12 @@ mod tests {
                 .unwrap(),
             Outcome::Rejected
         );
-        assert!(s.mailbox.join("rejected/garbage").exists());
+        assert!(
+            s.mailbox
+                .join(MailFolder::Rejected)
+                .join("garbage")
+                .exists()
+        );
     }
 
     #[tokio::test]

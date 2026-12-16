@@ -140,7 +140,10 @@ impl App {
             }
             Err(_) => return,
         };
-        let new = self.maildir.join(list.address().local_part()).join("new");
+        let new = self
+            .maildir
+            .join(list.address().local_part())
+            .join(MailFolder::New);
         let id = self.mailboxes.len();
         let watcher = match Watcher::new(new.clone(), self.trigger_sender.clone(), id) {
             Ok(watcher) => watcher,

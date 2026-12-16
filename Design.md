@@ -233,12 +233,19 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
   - https://cr.yp.to/proto/maildir.html
   - https://en.wikipedia.org/wiki/Maildir
 
+### Info-Suffix beim Verschieben nach `cur`
+
+- **Code:** `scanner::move_to` (`src/scanner/mod.rs`)
+- **Was/Wieso:** Laut Maildir-Spezifikation bekommt eine Mail beim Verschieben nach `cur` ein Info-Suffix: `:2,` gefolgt von ihren Flags (z.B. `S` für gelesen). Wir hängen `:2,` ohne Flags an, außer der Name hat schon ein Info-Suffix. `hold` und `rejected` sind keine Maildir-Ordner und bekommen deshalb kein Suffix.
+- **Quellen:**
+  - https://cr.yp.to/proto/maildir.html
+  - https://en.wikipedia.org/wiki/Maildir
+
 ## Offene Punkte
 
 Beim Sammeln dieser Infos sind ein paar Dinge zur Verbesserung aufgefalle:
 
 - **`List-Id` entspricht nicht RFC 2919.** RFC 2919 verlangt eine Kennung wie `<wuerzburg27.lists.qed-verein.de>` (ohne `@`). Wir schreiben `<wuerzburg27@lists.qed-verein.de>`.
-- **Nach `cur` verschobene Mails haben kein `:2,`-Suffix.** Laut Maildir-Spezifikation bekommt eine Mail beim Verschieben nach `cur` ein Info-Suffix (`:2,` plus Flags). Dovecot sollte auch mit Dateien ohne Suffix klarkommen, geprüft ist das aber nicht.
 - **Mails mit leerem Absender (`Return-Path: <>`) werden abgelehnt.** So kommen Bounces an (RFC 5321, Abschnitt 4.5.5). Da unser Envelope-Absender der Owner ist, sollten Bounces von Listenmails die Listen ohnehin nicht erreichen, aber wir müssen eventuell die Owner-Adresse besonders betrachten.
 - **Kein One-Click-Austragen.** Gmail und Yahoo verlangen von Massenversendern (über 5000 Mails am Tag an Gmail) `List-Unsubscribe` mit einem HTTPS-Link plus `List-Unsubscribe-Post` (RFC 8058). Das ist deutlich mehr, als der QED verschickt, der CdE könnte aber dahin kommen?
   - https://www.rfc-editor.org/rfc/rfc8058

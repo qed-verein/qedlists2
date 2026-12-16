@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use tokio::sync::mpsc::Sender;
 use tracing::warn;
 
+use crate::scanner::MailFolder;
+
 /// thingy that handles notify and runs the scanner on changes
 /// should probably handle debouncing, could also just trigger a scan regularly?
 /// to handle downtimes we should either trigger a scan on spawn or maybe even just trigger a scan every n minutes?
@@ -84,7 +86,7 @@ impl MailboxWatcher {
                 return false;
             }
         }
-        dir.join("new").is_dir()
+        dir.join(MailFolder::New).is_dir()
     }
 
     pub async fn run(mut self) {
