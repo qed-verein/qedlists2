@@ -1,10 +1,11 @@
 use clap::Parser;
 use eyre::{Result, WrapErr};
-use qedlists2::handler::handle_mail;
+use qedlists2::handler::{give_up, handle_mail};
 use qedlists2::idents::IdentStore;
 use qedlists2::interface::{MailAddress, Mailinglist};
 use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains};
 use qedlists2::qeddb::query_mailinglist;
+use qedlists2::retry::{self, Retries, RetryConfig};
 use qedlists2::scanner;
 use qedlists2::scanner::MailFolder;
 use qedlists2::sender::{Sender, TransportConfig};
@@ -12,7 +13,7 @@ use qedlists2::watcher::{MailboxWatcher, Watcher};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::mpsc::{self, channel};
 use tracing::{Level, error, info, warn};
 use tracing_subscriber::FmtSubscriber;
@@ -65,6 +66,17 @@ struct Settings {
     /// No reply address (default: no-reply@<domain>)
     #[arg(long)]
     no_reply_address: Option<String>,
+    /// Seconds to wait before retrying a mail that failed with a temporary
+    /// error, doubled after each further failure (default: 60)
+    #[arg(long)]
+    retry_first_delay_secs: Option<u64>,
+    /// Upper bound for the doubled delay, in seconds (default: 3600)
+    #[arg(long)]
+    retry_max_delay_secs: Option<u64>,
+    /// Hours after its arrival in `new` a mail that keeps failing with a
+    /// temporary error is moved to `failed` (default: 72)
+    #[arg(long)]
+    retry_max_age_hours: Option<u64>,
 }
 
 impl Settings {
@@ -80,6 +92,26 @@ impl Settings {
             domain: self.domain.or(fallback.domain),
             list_domain: self.list_domain.or(fallback.list_domain),
             no_reply_address: self.no_reply_address.or(fallback.no_reply_address),
+            retry_first_delay_secs: self
+                .retry_first_delay_secs
+                .or(fallback.retry_first_delay_secs),
+            retry_max_delay_secs: self.retry_max_delay_secs.or(fallback.retry_max_delay_secs),
+            retry_max_age_hours: self.retry_max_age_hours.or(fallback.retry_max_age_hours),
+        }
+    }
+
+    fn retry_config(&self) -> RetryConfig {
+        let default = RetryConfig::default();
+        RetryConfig {
+            first_delay: self
+                .retry_first_delay_secs
+                .map_or(default.first_delay, Duration::from_secs),
+            max_delay: self
+                .retry_max_delay_secs
+                .map_or(default.max_delay, Duration::from_secs),
+            max_age: self.retry_max_age_hours.map_or(default.max_age, |hours| {
+                Duration::from_secs(hours.saturating_mul(60 * 60))
+            }),
         }
     }
 }
@@ -109,6 +141,7 @@ struct ListMailbox {
     name: String,
     /// The `new` folder of the mailbox of the list.
     new: PathBuf,
+    retries: Retries,
 }
 
 /// All mailboxes we handle. Mailboxes are added while running, as soon as
@@ -119,6 +152,7 @@ struct App {
     maildir: PathBuf,
     store: IdentStore,
     sender: Sender,
+    retry: RetryConfig,
     trigger_sender: mpsc::Sender<usize>,
     mailboxes: Vec<ListMailbox>,
     known: HashMap<String, usize>,
@@ -159,13 +193,14 @@ impl App {
         self.mailboxes.push(ListMailbox {
             name: name.into(),
             new,
+            retries: Retries::new(self.retry),
         });
         info!("Handling mailinglist {name}");
         self.scan(id).await;
     }
 
-    async fn scan(&self, id: usize) {
-        let mailbox = &self.mailboxes[id];
+    async fn scan(&mut self, id: usize) {
+        let mailbox = &mut self.mailboxes[id];
         let paths = match scanner::scan(&mailbox.new).await {
             Ok(paths) => paths,
             Err(e) => {
@@ -173,7 +208,13 @@ impl App {
                 return;
             }
         };
-        if paths.len() == 0 {
+        mailbox.retries.retain(&paths);
+        let now = Instant::now();
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| mailbox.retries.is_due(path, now))
+            .collect();
+        if paths.is_empty() {
             return;
         }
         let list = match query_mailinglist(&self.pool, &mailbox.name, &self.domains).await {
@@ -185,9 +226,26 @@ impl App {
         };
         for path in paths {
             match handle_mail(&list, &self.store, &self.sender, &path).await {
-                // todo: handle outcome accordingly (notify webmasters if stuff broke)
-                Ok(outcome) => info!("Handled {path:?}: {outcome:?}"),
-                Err(e) => error!("Could not handle {path:?}, will retry: {e}"),
+                Ok(outcome) => {
+                    mailbox.retries.forget(&path);
+                    info!("Handled {path:?}: {outcome:?}");
+                }
+                Err(e) => {
+                    let received = tokio::fs::metadata(&path)
+                        .await
+                        .map(|metadata| retry::arrival(&metadata));
+                    if received.is_ok_and(|received| {
+                        mailbox.retries.is_expired(received, SystemTime::now())
+                    }) {
+                        match give_up(&path, &e).await {
+                            Ok(_) => mailbox.retries.forget(&path),
+                            Err(io) => error!("Could not move {path:?} to failed: {io}"),
+                        }
+                    } else {
+                        let delay = mailbox.retries.failed(&path, now);
+                        error!("Could not handle {path:?}, will retry in {delay:?}: {e}");
+                    }
+                }
             }
         }
     }
@@ -209,6 +267,7 @@ async fn main() -> Result<()> {
         .and_then(|c| c.try_deserialize())
         .unwrap_or_default();
     let settings = cli.settings.or(file_settings);
+    let retry = settings.retry_config();
 
     let maildir = settings
         .maildir
@@ -250,6 +309,7 @@ async fn main() -> Result<()> {
         maildir,
         store,
         sender,
+        retry,
         trigger_sender,
         mailboxes: vec![],
         known: HashMap::new(),

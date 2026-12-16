@@ -268,10 +268,24 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 ### Info-Suffix beim Verschieben nach `cur`
 
 - **Code:** `scanner::move_to` (`src/scanner/mod.rs`)
-- **Was/Wieso:** Laut Maildir-Spezifikation bekommt eine Mail beim Verschieben nach `cur` ein Info-Suffix: `:2,` gefolgt von ihren Flags (z.B. `S` für gelesen). Wir hängen `:2,` ohne Flags an, außer der Name hat schon ein Info-Suffix. `hold` und `rejected` sind keine Maildir-Ordner und bekommen deshalb kein Suffix.
+- **Was/Wieso:** Laut Maildir-Spezifikation bekommt eine Mail beim Verschieben nach `cur` ein Info-Suffix: `:2,` gefolgt von ihren Flags (z.B. `S` für gelesen). Wir hängen `:2,` ohne Flags an, außer der Name hat schon ein Info-Suffix. `hold`, `rejected` und `failed` sind keine Maildir-Ordner und bekommen deshalb kein Suffix.
 - **Quellen:**
   - https://cr.yp.to/proto/maildir.html
   - https://en.wikipedia.org/wiki/Maildir
+
+### Fehler beim Verarbeiten: wiederholen oder aufgeben
+
+- **Code:** `HandleError::is_permanent`, `SendError::is_permanent`, `give_up` (`src/handler/mod.rs`, `src/sender/mod.rs`), `src/retry/mod.rs`, `App::scan` (`src/main.rs`)
+- **Was/Wieso:** Bei einem Fehler bleibt eine Mail in `new` und wird später erneut versucht. Ohne Grenze würden Fehler, die ein neuer Versuch nicht behebt, endlos wiederholt. Deshalb:
+  - **Dauerhafte Fehler** (Mail lässt sich nicht bauen, SMTP-Antwort `5xx`) verschieben die Mail sofort nach `failed`. Das ist ein eigener Ordner, damit "die Liste nimmt die Mail nicht an" (`rejected`) von "wir haben etwas kaputt gemacht" unterscheidbar bleibt.
+  - **Vorübergehende Fehler** (SMTP `4xx`, Verbindungsfehler, Dateisystem, Datenbanken) werden mit wachsendem Abstand wiederholt (standardmäßig 1 Minute, verdoppelt bis höchstens 1 Stunde; einstellbar mit `retry_first_delay_secs` und `retry_max_delay_secs`). Neu ankommende Mails lösen deshalb keinen erneuten Versuch alter Mails aus. Ist eine Mail seit mehr als 3 Tagen (`retry_max_age_hours`) in `new`, wird sie ebenfalls nach `failed` verschoben. Gemessen wird ab der ctime der Datei (letzte Statusänderung), die unter Linux bei jeder Umbenennung aktualisiert wird, also beim Zustellen nach `new` oder beim Zurückschieben von Hand. Die mtime ginge nicht, weil `mv` sie erhält: Eine zurückgeschobene Mail wäre schon beim ersten vorübergehenden Fehler zu alt. Postfix macht das Gleiche mit seiner Queue (`maximal_queue_lifetime`). Damit sind auch Fehler von `sendmail` begrenzt, dessen Exit-Code nicht verrät, ob ein Fehler vorübergehend ist.
+  - **Ungültige oder abgelehnte Empfänger:innen** blockieren die Mail nicht für alle anderen: Adressen, die `lettre` nicht akzeptiert, werden übersprungen, und mit `allow_partial_recipients` geht die Mail an alle, die der SMTP-Server annimmt. Nur wenn er niemanden annimmt, schlägt das Senden fehl.
+  - **Niemand zum Zustellen:** Eine Liste ohne Empfänger:innen verschiebt die Mail mit einer Warnung nach `cur`. Eine zurückgehaltene Mail ohne Moderator:innen landet trotzdem in `hold`. Ein neuer Versuch würde daran nichts ändern.
+  - **Erneut versuchen:** Ist das Problem behoben, verschiebt man die Mail mit `mv` von `failed` zurück nach `new`. Der Watcher bemerkt die Umbenennung, die Mail wird komplett neu verarbeitet und hat wieder die vollen 3 Tage. Nicht mit `cp` direkt nach `new` kopieren: Das bemerkt erst der nächste Scan, und der könnte eine halb geschriebene Datei lesen (wenn kopieren, dann nach `tmp` und von dort mit `mv` nach `new`). Aus `hold` oder `rejected` geht das genauso, die Mail durchläuft dann aber die Policy erneut, eine zurückgehaltene Mail würde also wieder zurückgehalten und die Moderator:innen erneut benachrichtigt.
+  - Schlägt nach erfolgreichem Senden das Verschieben fehl, wird die Mail beim nächsten Versuch erneut verschickt. Das nehmen wir in Kauf, weil eine Umbenennung innerhalb eines Dateisystems praktisch nie fehlschlägt. Die Benachrichtigung der Moderator:innen kommt bewusst vor dem Verschieben nach `hold`, damit sie wiederholt wird, wenn sie fehlschlägt.
+- **Quellen:**
+  - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitt 4.2.1: `4yz` vorübergehend, `5yz` dauerhaft; Abschnitt 4.5.4.1: Wiederholungen mit wachsendem Abstand, Aufgeben nach 4-5 Tagen)
+  - https://www.postfix.org/postconf.5.html#maximal_queue_lifetime
 
 ## Offene Punkte
 

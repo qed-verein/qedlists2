@@ -2,6 +2,7 @@ pub mod handler;
 pub mod idents;
 pub mod interface;
 pub mod logic;
+pub mod retry;
 pub mod scanner;
 pub mod sender;
 pub mod watcher;

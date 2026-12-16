@@ -8,6 +8,7 @@ pub enum MailFolder {
     Cur,
     Hold,
     Rejected,
+    Failed,
 }
 
 impl AsRef<Path> for MailFolder {
@@ -17,6 +18,7 @@ impl AsRef<Path> for MailFolder {
             MailFolder::Cur => "cur",
             MailFolder::Hold => "hold",
             MailFolder::Rejected => "rejected",
+            MailFolder::Failed => "failed",
         })
     }
 }

@@ -37,3 +37,14 @@ database_url = "mysql://user:password@localhost/qeddb"
 # Sender of lists that should not receive replies.
 # Default: `no-reply@<domain>`
 # no_reply_address = "no-reply@qed-verein.de"
+
+# Retrying mails that failed with a temporary error (e.g. SMTP server down).
+# Seconds until the first retry, doubled after each further failure.
+# retry_first_delay_secs = 60
+
+# Upper bound for the doubled delay, in seconds.
+# retry_max_delay_secs = 3600
+
+# Hours after its arrival in `new` a mail that keeps failing is moved to
+# `failed` (move it back to `new` to try again).
+# retry_max_age_hours = 72

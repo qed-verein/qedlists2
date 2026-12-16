@@ -10,6 +10,7 @@ use lettre::transport::sendmail::Error as SendmailError;
 use lettre::transport::smtp::Error as SmtpError;
 use lettre::{AsyncSendmailTransport, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use rewrite::{ListInfo, RewriteError, rewrite, to_address};
+use tracing::warn;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {
@@ -25,6 +26,18 @@ pub enum SendError {
     Smtp(#[from] SmtpError),
     #[error("Sendmail error: {0}")]
     Sendmail(#[from] SendmailError),
+}
+
+impl SendError {
+    /// Should we give up on this?
+    pub fn is_permanent(&self) -> bool {
+        match self {
+            SendError::Rewrite(_) | SendError::Envelope(_) | SendError::NoRecipients => true,
+            SendError::Smtp(e) => e.is_permanent(),
+            // Sendmail doesn't allow us to differentiate here
+            SendError::Store(_) | SendError::Sendmail(_) => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -77,9 +90,11 @@ impl Sender {
     ) -> Result<Self, SmtpError> {
         let transport = match transport_config {
             TransportConfig::Sendmail => Transport::Sendmail(AsyncSendmailTransport::new()),
-            TransportConfig::Smtp(url) => {
-                Transport::Smtp(AsyncSmtpTransport::<Tokio1Executor>::from_url(&url)?.build())
-            }
+            TransportConfig::Smtp(url) => Transport::Smtp(
+                AsyncSmtpTransport::<Tokio1Executor>::from_url(&url)?
+                    .allow_partial_recipients(true)
+                    .build(),
+            ),
         };
         Ok(Self {
             transport,
@@ -94,7 +109,7 @@ impl Sender {
         subject: &str,
         content: &str,
     ) -> Result<(), SendError> {
-        let recipients = convert_addresses(receivers.iter())?;
+        let recipients = valid_mailboxes(receivers.iter());
         if recipients.is_empty() {
             return Err(SendError::NoRecipients);
         }
@@ -104,8 +119,8 @@ impl Sender {
             .from(to_mailbox(&sender)?)
             .subject(subject)
             .header(ContentType::TEXT_PLAIN);
-        for recv in receivers {
-            message_builder = message_builder.bcc(to_mailbox(recv)?);
+        for recipient in recipients {
+            message_builder = message_builder.bcc(recipient);
         }
 
         let message = message_builder.body(content.to_owned())?;
@@ -133,7 +148,7 @@ impl Sender {
         };
         let message = rewrite(raw, &info, &forward)?;
 
-        let recipients = convert_addresses(forward.recipients.iter())?;
+        let recipients = valid_addresses(forward.recipients.iter());
 
         if recipients.is_empty() {
             return Err(SendError::NoRecipients);
@@ -151,15 +166,52 @@ impl Sender {
     }
 }
 
-fn convert_addresses<'a>(
-    addresses: impl Iterator<Item = &'a MailAddress>,
-) -> Result<Vec<Address>, SendError> {
+/// Remove duplicates and invalid addresses, such that a single invalid address does not
+/// block all receivers.
+fn valid_addresses<'a>(addresses: impl Iterator<Item = &'a MailAddress>) -> Vec<Address> {
     let mut result: Vec<Address> = vec![];
     for address in addresses {
-        let converted = to_address(address).map_err(SendError::from)?;
-        if !result.contains(&converted) {
-            result.push(converted)
+        match to_address(address) {
+            Ok(converted) if !result.contains(&converted) => result.push(converted),
+            Ok(_) => {}
+            Err(e) => warn!("Skipping invalid recipient {address}: {e}"),
         }
     }
-    Ok(result)
+    result
+}
+
+/// Like [`valid_addresses`], keeping the display names.
+fn valid_mailboxes<'a>(
+    addresses: impl Iterator<Item = &'a MailAddress>,
+) -> Vec<lettre::message::Mailbox> {
+    let mut result: Vec<lettre::message::Mailbox> = vec![];
+    for address in addresses {
+        match to_mailbox(address) {
+            Ok(mailbox) if !result.iter().any(|m| m.email == mailbox.email) => result.push(mailbox),
+            Ok(_) => {}
+            Err(e) => warn!("Skipping invalid recipient {address}: {e}"),
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_and_duplicate_recipients_are_skipped() {
+        let addresses = [
+            MailAddress::new("a@example.org").unwrap(),
+            MailAddress::new("not valid@example.org").unwrap(),
+            MailAddress::new("a@example.org").unwrap(),
+            MailAddress::new("b@example.org").unwrap(),
+        ];
+        let valid: Vec<String> = valid_addresses(addresses.iter())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(valid, ["a@example.org", "b@example.org"]);
+        assert_eq!(valid_mailboxes(addresses.iter()).len(), 2);
+    }
 }
