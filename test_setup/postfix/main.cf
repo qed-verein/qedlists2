@@ -8,6 +8,10 @@ inet_interfaces = all
 inet_protocols = ipv4
 mynetworks = 0.0.0.0/0
 smtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination
+# This will allow sending to non-existing @*qed-verein.de addresses. We want this
+# since lettre doesn't inform us that well about these problems and this way we
+# get the bounces. No efffect on external domains.
+smtpd_reject_unlisted_recipient = no
 maillog_file = /dev/stdout
 
 # Send user+detail@ to the user@ mailbox

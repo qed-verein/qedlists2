@@ -1,11 +1,12 @@
 use crate::idents::{IdentStore, IdentStoreError};
 use crate::interface::{InvalidAddress, MailAddress, Mailinglist};
 use crate::logic::{Action, Forwarder, IncomingMail};
+use crate::notify::{Notification, Notifier, notify_or_log};
 use crate::scanner::{self, MailFolder};
 #[cfg(test)]
 use crate::sender::TransportConfig;
-use crate::sender::{SendError, Sender};
-use mail_parser::MessageParser;
+use crate::sender::{CONTROL_HEADER, SendError, Sender};
+use mail_parser::{HeaderName, MessageParser};
 use std::path::Path;
 use tracing::{error, warn};
 
@@ -49,11 +50,41 @@ impl HandleError {
 
 /// A folder of its own rather than `rejected`, so that mails the list refused
 /// stay distinguishable from mails we failed to handle.
-pub async fn give_up(path: &Path, reason: &HandleError) -> std::io::Result<Outcome> {
-    // todo: notify the webmasters
+pub async fn give_up(
+    path: &Path,
+    reason: &HandleError,
+    notifier: &impl Notifier,
+) -> std::io::Result<Outcome> {
     error!("Giving up on {path:?}: {reason}");
-    scanner::move_to(path, MailFolder::Failed).await?;
+    let control_mail = is_control_mail(path).await;
+    let target = scanner::move_to(path, MailFolder::Failed).await?;
+    // Our own notification failing again would create the next one.
+    if !control_mail {
+        notify_or_log(
+            notifier,
+            Notification::GaveUp {
+                mail: target,
+                reason: reason.to_string(),
+            },
+        )
+        .await;
+    }
     Ok(Outcome::Failed)
+}
+
+async fn is_control_mail(path: &Path) -> bool {
+    let Ok(raw) = tokio::fs::read(path).await else {
+        return false;
+    };
+    MessageParser::new()
+        .parse_headers(&raw)
+        .is_some_and(|message| {
+            message
+                .headers()
+                .all(HeaderName::from(CONTROL_HEADER))
+                .next()
+                .is_some()
+        })
 }
 
 /// Handles one mail that was delivered to the mailbox of `list`.
@@ -66,10 +97,11 @@ pub async fn handle_mail(
     list: &impl Mailinglist,
     store: &IdentStore,
     sender: &Sender,
+    notifier: &impl Notifier,
     path: &Path,
 ) -> Result<Outcome, HandleError> {
-    match process_mail(list, store, sender, path).await {
-        Err(e) if e.is_permanent() => Ok(give_up(path, &e).await?),
+    match process_mail(list, store, sender, notifier, path).await {
+        Err(e) if e.is_permanent() => Ok(give_up(path, &e, notifier).await?),
         result => result,
     }
 }
@@ -78,6 +110,7 @@ async fn process_mail(
     list: &impl Mailinglist,
     store: &IdentStore,
     sender: &Sender,
+    notifier: &impl Notifier,
     path: &Path,
 ) -> Result<Outcome, HandleError> {
     let raw = tokio::fs::read(path).await?;
@@ -103,7 +136,14 @@ async fn process_mail(
     match Forwarder::process(list, &incoming, original.as_ref()) {
         Action::Forward(forward) => {
             match sender.forward(list, &raw, forward).await {
-                Ok(()) => {}
+                Ok(skipped) if skipped.is_empty() => {}
+                Ok(skipped) => {
+                    let notification = Notification::SkippedRecipients {
+                        mail: path.to_path_buf(),
+                        recipients: skipped,
+                    };
+                    notify_or_log(notifier, notification).await;
+                }
                 // Trying again does not help, and there is nobody to miss it.
                 Err(SendError::NoRecipients) => warn!("Nobody to forward {path:?} to"),
                 Err(e) => return Err(e.into()),
@@ -152,6 +192,7 @@ mod tests {
     use crate::interface::MailAddress;
     use crate::interface::Unaccepted;
     use crate::interface::mock::MockMailinglist;
+    use crate::notify::RecordingNotifier;
     use std::path::PathBuf;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
@@ -235,6 +276,7 @@ mod tests {
         store: IdentStore,
         sender: Sender,
         sent: UnboundedReceiver<Sent>,
+        notifier: RecordingNotifier,
     }
 
     async fn setup(name: &str) -> Setup {
@@ -254,6 +296,7 @@ mod tests {
             store,
             sender,
             sent,
+            notifier: RecordingNotifier::default(),
         }
     }
 
@@ -284,7 +327,7 @@ mod tests {
             "vorstand@qed-verein.de",
             "Max <max@example.org>",
         );
-        let outcome = handle_mail(&list, &s.store, &s.sender, &path)
+        let outcome = handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
             .await
             .unwrap();
         assert_eq!(outcome, Outcome::Forwarded);
@@ -315,7 +358,7 @@ mod tests {
             &recipient,
             "V2 <v2@qed-verein.de>",
         );
-        let outcome = handle_mail(&list, &s.store, &s.sender, &path)
+        let outcome = handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
             .await
             .unwrap();
         assert_eq!(outcome, Outcome::Forwarded);
@@ -338,7 +381,7 @@ mod tests {
 
     #[tokio::test]
     async fn moves_held_and_rejected_mails() {
-        let s = setup("held-rejected").await;
+        let mut s = setup("held-rejected").await;
         let list = MockMailinglist::teilis();
 
         let path = deliver(
@@ -349,12 +392,19 @@ mod tests {
             "t <teili@qed-verein.de>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
                 .await
                 .unwrap(),
             Outcome::Held
         );
         assert!(s.mailbox.join(MailFolder::Hold).join("held").exists());
+        let notice = s.sent.recv().await.unwrap();
+        assert!(
+            notice.data.contains("X-Qedlists-Control: yes\r\n"),
+            "{}",
+            notice.data
+        );
+        assert!(notice.data.contains("Auto-Submitted: auto-generated\r\n"));
 
         let path = deliver(
             &s.mailbox,
@@ -364,7 +414,7 @@ mod tests {
             "o <orga@qed-verein.de>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
                 .await
                 .unwrap(),
             Outcome::Rejected
@@ -374,7 +424,7 @@ mod tests {
         let path = s.mailbox.join(MailFolder::New).join("garbage");
         std::fs::write(&path, "no headers at all").unwrap();
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
                 .await
                 .unwrap(),
             Outcome::Rejected
@@ -400,7 +450,7 @@ mod tests {
             "Mail Delivery System <MAILER-DAEMON@example.org>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
                 .await
                 .unwrap(),
             Outcome::Forwarded
@@ -440,13 +490,20 @@ mod tests {
         ]);
         let path = deliver_to_austausch(&s.mailbox, "1");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
                 .await
                 .unwrap(),
             Outcome::Forwarded
         );
         let sent = s.sent.recv().await.unwrap();
         assert_eq!(sent.to, ["t1@qed-verein.de", "t2@qed-verein.de"]);
+        assert_eq!(
+            s.notifier.sent(),
+            [Notification::SkippedRecipients {
+                mail: path,
+                recipients: vec![MailAddress::new("not valid@qed-verein.de").unwrap()],
+            }]
+        );
     }
 
     #[tokio::test]
@@ -455,13 +512,40 @@ mod tests {
         let list = list_with_receivers(&["unknown@qed-verein.de", "unknown2@qed-verein.de"]);
         let path = deliver_to_austausch(&s.mailbox, "1");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
                 .await
                 .unwrap(),
             Outcome::Failed
         );
-        assert!(s.mailbox.join(MailFolder::Failed).join("1").exists());
+        let failed = s.mailbox.join(MailFolder::Failed).join("1");
+        assert!(failed.exists());
         assert!(!path.exists());
+        assert!(matches!(
+            s.notifier.sent().as_slice(),
+            [Notification::GaveUp { mail, .. }] if *mail == failed
+        ));
+    }
+
+    #[tokio::test]
+    async fn failing_control_mails_are_not_notified_about() {
+        let s = setup("control").await;
+        let list = list_with_receivers(&["unknown@qed-verein.de"]);
+        let path = s.mailbox.join(MailFolder::New).join("1");
+        std::fs::write(
+            &path,
+            format!(
+                "Return-Path: <webmaster@qed-verein.de>\nDelivered-To: wuerzburg27-austausch@lists.qed-verein.de\n\
+Authentication-Results: mx; dmarc=pass\nFrom: t1@qed-verein.de\n{CONTROL_HEADER}: yes\n\nText\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+                .await
+                .unwrap(),
+            Outcome::Failed
+        );
+        assert!(s.notifier.sent().is_empty());
     }
 
     #[tokio::test]
@@ -470,7 +554,7 @@ mod tests {
         let list = list_with_receivers(&[]);
         let path = deliver_to_austausch(&s.mailbox, "forward");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
                 .await
                 .unwrap(),
             Outcome::Forwarded
@@ -487,7 +571,7 @@ mod tests {
             "t <teili@qed-verein.de>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
                 .await
                 .unwrap(),
             Outcome::Held
@@ -511,7 +595,7 @@ mod tests {
             "wuerzburg27-teilis@lists.qed-verein.de",
             "o <orga@qed-verein.de>",
         );
-        let error = handle_mail(&list, &s.store, &sender, &path)
+        let error = handle_mail(&list, &s.store, &sender, &s.notifier, &path)
             .await
             .unwrap_err();
         assert!(!error.is_permanent(), "{error}");

@@ -3,6 +3,7 @@ use eyre::{Result, WrapErr};
 use qedlists2::handler::{give_up, handle_mail};
 use qedlists2::idents::IdentStore;
 use qedlists2::interface::{MailAddress, Mailinglist};
+use qedlists2::notify::{MailNotifier, Notification, Notifier};
 use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains};
 use qedlists2::qeddb::query_mailinglist;
 use qedlists2::retry::{self, Retries, RetryConfig};
@@ -158,6 +159,10 @@ struct App {
     known: HashMap<String, usize>,
     /// Mailbox folders that are not (yet) a working mailinglist.
     pending: HashSet<String>,
+    /// (list, address) pairs already reported as invalid. Only in memory, so
+    /// a broken entry is reported again after a restart, but not with every
+    /// mail of its list.
+    reported_invalid: HashSet<(String, String)>,
 }
 
 impl App {
@@ -224,8 +229,31 @@ impl App {
                 return;
             }
         };
+        let notifier = MailNotifier::new(&self.sender);
+        for invalid in &list.invalid_addresses {
+            let key = (mailbox.name.clone(), invalid.address.clone());
+            if self.reported_invalid.contains(&key) {
+                continue;
+            }
+            warn!(
+                "Leaving out invalid address {:?} of {}: {}",
+                invalid.address, mailbox.name, invalid.reason
+            );
+            let notification = Notification::InvalidAddress {
+                list: mailbox.name.clone(),
+                address: invalid.address.clone(),
+                reason: invalid.reason.clone(),
+            };
+            // Not marked as reported on failure, so it is tried with the next mail.
+            match notifier.notify(&notification).await {
+                Ok(()) => {
+                    self.reported_invalid.insert(key);
+                }
+                Err(e) => error!("Could not send notification ({e}): {notification}"),
+            }
+        }
         for path in paths {
-            match handle_mail(&list, &self.store, &self.sender, &path).await {
+            match handle_mail(&list, &self.store, &self.sender, &notifier, &path).await {
                 Ok(outcome) => {
                     mailbox.retries.forget(&path);
                     info!("Handled {path:?}: {outcome:?}");
@@ -237,7 +265,7 @@ impl App {
                     if received.is_ok_and(|received| {
                         mailbox.retries.is_expired(received, SystemTime::now())
                     }) {
-                        match give_up(&path, &e).await {
+                        match give_up(&path, &e, &notifier).await {
                             Ok(_) => mailbox.retries.forget(&path),
                             Err(io) => error!("Could not move {path:?} to failed: {io}"),
                         }
@@ -314,6 +342,7 @@ async fn main() -> Result<()> {
         mailboxes: vec![],
         known: HashMap::new(),
         pending: HashSet::new(),
+        reported_invalid: HashSet::new(),
     };
 
     let mut rescan = tokio::time::interval(RESCAN_INTERVAL);

@@ -287,6 +287,23 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitt 4.2.1: `4yz` vorübergehend, `5yz` dauerhaft; Abschnitt 4.5.4.1: Wiederholungen mit wachsendem Abstand, Aufgeben nach 4-5 Tagen)
   - https://www.postfix.org/postconf.5.html#maximal_queue_lifetime
 
+### Benachrichtigungen statt nur Log-Einträge
+
+- **Code:** `Notifier`, `Notification`, `MailNotifier` (`src/notify/mod.rs`), `give_up` (`src/handler/mod.rs`), `query_mailinglist` (`src/qeddb/queries.rs`), `App::scan` (`src/main.rs`)
+- **Was/Wieso:** Logs liest doch eh niemand, daher wollen wir über manche Probleme direkt informiert werden:
+  - Mails, die in `failed` landen.
+  - **Ungültige Adressen in der qeddb** werden schon beim Laden der Liste aussortiert und gemeldet, nicht erst beim Senden. Sonst käme mit jeder Mail der Liste eine Meldung. Gemeldet wird jedes Paar aus Liste und Adresse nur einmal pro Programmlauf. Geprüft wird mit derselben Prüfung, die `lettre` beim Senden macht.
+  - **Schleifen:** Unsere eigenen Mails (Moderations- und andere Benachrichtigungen) tragen `X-Qedlists-Control`. Scheitert so eine Mail bei uns, z.B. auf der Owner-Liste, wird darüber nicht benachrichtigt, sonst entstünde die nächste solche Mail. Außerdem tragen sie `Auto-Submitted: auto-generated`, damit Auto-Responder nicht antworten.
+- **Quellen:**
+  - https://www.rfc-editor.org/rfc/rfc3834 (`Auto-Submitted`)
+
+### Vom SMTP-Server abgelehnte Empfänger:innen werden zu Bounces
+
+- **Code:** `allow_partial_recipients` in `Sender::new` (`src/sender/mod.rs`), `test_setup/postfix/main.cf`
+- **Was/Wieso:** Lehnt der SMTP-Server einzelne Empfänger:innen schon bei `RCPT TO` ab, erfährt das Programm nicht, welche: `lettre` meldet das nur als Log-Eintrag. Deshalb sollte postfix unsere Mails annehmen und danach bouncen (`smtpd_reject_unlisted_recipient = no`). Der Bounce geht an den Owner und von dort an die Webmaster, mit genauer Adresse und Grund. Bei Adressen anderer Domains passiert das ohnehin so, weil postfix erst nach der Annahme erfährt, dass es sie nicht gibt.
+- **Quellen:**
+  - https://www.postfix.org/postconf.5.html#smtpd_reject_unlisted_recipient
+
 ## Offene Punkte
 
 Beim Sammeln dieser Infos sind ein paar Dinge zur Verbesserung aufgefalle:

@@ -66,6 +66,15 @@ pub struct QEDMailinglist {
     /// The address used in the `From` header.
     pub from_address: MailAddress,
     pub display_name: String,
+    /// Addresses from the qeddb that were left out because we cannot send to
+    /// them, so they can be reported.
+    pub invalid_addresses: Vec<UnsendableAddress>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsendableAddress {
+    pub address: String,
+    pub reason: String,
 }
 
 /// Given a title returns pair of (own address, address to use as from)
@@ -231,6 +240,7 @@ mod tests {
             address,
             from_address,
             display_name: title.to_string(),
+            invalid_addresses: vec![],
         }
     }
 

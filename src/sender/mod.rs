@@ -5,12 +5,16 @@ use crate::interface::{MailAddress, Mailinglist};
 use crate::logic::Forward;
 use crate::sender::rewrite::to_mailbox;
 use lettre::address::{Address, Envelope};
-use lettre::message::header::ContentType;
+use lettre::message::header::{ContentType, HeaderName, HeaderValue};
 use lettre::transport::sendmail::Error as SendmailError;
 use lettre::transport::smtp::Error as SmtpError;
 use lettre::{AsyncSendmailTransport, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use rewrite::{ListInfo, RewriteError, rewrite, to_address};
 use tracing::warn;
+
+/// Marks the mails we write ourselves (moderation notices, notifications).
+/// Avoids loops when they have problems.
+pub const CONTROL_HEADER: &str = "X-Qedlists-Control";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {
@@ -102,6 +106,11 @@ impl Sender {
             owner,
         })
     }
+
+    pub fn owner(&self) -> &MailAddress {
+        &self.owner
+    }
+
     pub async fn send_text_mail(
         &self,
         sender: MailAddress,
@@ -118,7 +127,9 @@ impl Sender {
             .sender(to_mailbox(&self.owner)?)
             .from(to_mailbox(&sender)?)
             .subject(subject)
-            .header(ContentType::TEXT_PLAIN);
+            .header(ContentType::TEXT_PLAIN)
+            .raw_header(raw_header(CONTROL_HEADER, "yes")?)
+            .raw_header(raw_header("Auto-Submitted", "auto-generated")?);
         for recipient in recipients {
             message_builder = message_builder.bcc(recipient);
         }
@@ -130,13 +141,14 @@ impl Sender {
         Ok(())
     }
 
-    /// Forwards the raw mail as described by `forward`.
+    /// Returns the recipients that were skipped because we cannot send to
+    /// their address.
     pub async fn forward(
         &self,
         list: &impl Mailinglist,
         raw: &[u8],
         mut forward: Forward,
-    ) -> Result<(), SendError> {
+    ) -> Result<Vec<MailAddress>, SendError> {
         if let Some(original) = &forward.remember {
             let ident = self.store.store(original).await?;
             forward.from = forward.from.set_ident(Some(ident));
@@ -148,7 +160,7 @@ impl Sender {
         };
         let message = rewrite(raw, &info, &forward)?;
 
-        let recipients = valid_addresses(forward.recipients.iter());
+        let (recipients, skipped) = valid_addresses(forward.recipients.iter());
 
         if recipients.is_empty() {
             return Err(SendError::NoRecipients);
@@ -162,22 +174,40 @@ impl Sender {
         };
         let envelope = lettre::address::Envelope::new(envelope_from, recipients)?;
         self.transport.send_raw(&envelope, &message).await?;
-        Ok(())
+        Ok(skipped)
     }
+}
+
+fn raw_header(name: &str, value: &str) -> Result<HeaderValue, SendError> {
+    let name = HeaderName::new_from_ascii(name.to_string()).map_err(RewriteError::from)?;
+    Ok(HeaderValue::new(name, value.to_string()))
+}
+
+/// Our mail library is stricter than [`MailAddress`], so an address that
+/// parses can still be one we cannot send to.
+pub fn check_sendable(address: &MailAddress) -> Result<(), String> {
+    to_address(address).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Remove duplicates and invalid addresses, such that a single invalid address does not
 /// block all receivers.
-fn valid_addresses<'a>(addresses: impl Iterator<Item = &'a MailAddress>) -> Vec<Address> {
+/// Returns the skipped invalid ones as well, so they can be reported.
+fn valid_addresses<'a>(
+    addresses: impl Iterator<Item = &'a MailAddress>,
+) -> (Vec<Address>, Vec<MailAddress>) {
     let mut result: Vec<Address> = vec![];
+    let mut skipped = vec![];
     for address in addresses {
         match to_address(address) {
             Ok(converted) if !result.contains(&converted) => result.push(converted),
             Ok(_) => {}
-            Err(e) => warn!("Skipping invalid recipient {address}: {e}"),
+            Err(e) => {
+                warn!("Skipping invalid recipient {address}: {e}");
+                skipped.push(address.clone());
+            }
         }
     }
-    result
+    (result, skipped)
 }
 
 /// Like [`valid_addresses`], keeping the display names.
@@ -207,11 +237,12 @@ mod tests {
             MailAddress::new("a@example.org").unwrap(),
             MailAddress::new("b@example.org").unwrap(),
         ];
-        let valid: Vec<String> = valid_addresses(addresses.iter())
-            .iter()
-            .map(ToString::to_string)
-            .collect();
+        let (valid, skipped) = valid_addresses(addresses.iter());
+        let valid: Vec<String> = valid.iter().map(ToString::to_string).collect();
         assert_eq!(valid, ["a@example.org", "b@example.org"]);
+        assert_eq!(skipped, [addresses[1].clone()]);
+        assert!(check_sendable(&addresses[0]).is_ok());
+        assert!(check_sendable(&addresses[1]).is_err());
         assert_eq!(valid_mailboxes(addresses.iter()).len(), 2);
     }
 }

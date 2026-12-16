@@ -12,6 +12,7 @@ inotify = { version = "0.11.5", features = ["stream"] }
 lettre = { version = "0.11.25", features = [
   "tokio1-native-tls",
   "sendmail-transport",
+  "tracing",
 ] }
 mail-parser = "1.0.4"
 serde = { version = "1.0.229", features = ["derive"] }
