@@ -6,6 +6,7 @@ use qedlists2::interface::{MailAddress, Mailinglist};
 use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains};
 use qedlists2::qeddb::query_mailinglist;
 use qedlists2::scanner;
+use qedlists2::scanner::MailFolder;
 use qedlists2::sender::{Sender, TransportConfig};
 use qedlists2::watcher::{MailboxWatcher, Watcher};
 use serde::Deserialize;
