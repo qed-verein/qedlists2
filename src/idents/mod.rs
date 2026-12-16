@@ -1,7 +1,7 @@
 use crate::interface::MailAddress;
 use crate::logic::StoredOriginal;
+use crate::state;
 use sqlx::SqlitePool;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::path::Path;
 
 const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
@@ -25,10 +25,7 @@ pub struct IdentStore {
 impl IdentStore {
     /// Opens (and creates, if necessary) the sqlite database at `file`.
     pub async fn open(file: impl AsRef<Path>) -> Result<Self, IdentStoreError> {
-        let options = SqliteConnectOptions::new()
-            .filename(file)
-            .create_if_missing(true);
-        Self::with_pool(SqlitePoolOptions::new().connect_with(options).await?).await
+        Self::with_pool(state::open(file).await?).await
     }
 
     /// Uses an existing pool and makes sure the tables exist.

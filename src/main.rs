@@ -3,18 +3,20 @@ use eyre::{Result, WrapErr};
 use qedlists2::handler::{give_up, handle_mail};
 use qedlists2::idents::IdentStore;
 use qedlists2::interface::{MailAddress, Mailinglist};
-use qedlists2::notify::{MailNotifier, Notification, Notifier};
-use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains};
+use qedlists2::notify::{MailNotifier, Notification, Notifier, ReportedAddresses};
+use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains, UnsendableAddress};
+use qedlists2::qeddb::notification::QedNotificationTexts;
 use qedlists2::qeddb::query_mailinglist;
 use qedlists2::retry::{self, Retries, RetryConfig};
 use qedlists2::scanner;
 use qedlists2::scanner::MailFolder;
 use qedlists2::sender::{Sender, TransportConfig};
+use qedlists2::state;
 use qedlists2::watcher::{MailboxWatcher, Watcher};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc::{self, channel};
 use tracing::{Level, error, info, warn};
 use tracing_subscriber::FmtSubscriber;
@@ -45,9 +47,10 @@ struct Settings {
     /// Connection URL of the qeddb (defaults to `DATABASE_URL`)
     #[arg(long)]
     database_url: Option<String>,
-    /// Sqlite file for the originals we can reply to (default: idents.sqlite)
+    /// Sqlite file for our state: the originals we can reply to, retries and
+    /// reported addresses (default: state.sqlite)
     #[arg(long)]
-    ident_db: Option<PathBuf>,
+    state_db: Option<PathBuf>,
     /// How mails are sent (default: smtp)
     #[arg(long, value_enum)]
     transport: Option<TransportKind>,
@@ -86,7 +89,7 @@ impl Settings {
         Settings {
             maildir: self.maildir.or(fallback.maildir),
             database_url: self.database_url.or(fallback.database_url),
-            ident_db: self.ident_db.or(fallback.ident_db),
+            state_db: self.state_db.or(fallback.state_db),
             transport: self.transport.or(fallback.transport),
             smtp_url: self.smtp_url.or(fallback.smtp_url),
             owner_address: self.owner_address.or(fallback.owner_address),
@@ -142,7 +145,6 @@ struct ListMailbox {
     name: String,
     /// The `new` folder of the mailbox of the list.
     new: PathBuf,
-    retries: Retries,
 }
 
 /// All mailboxes we handle. Mailboxes are added while running, as soon as
@@ -153,16 +155,13 @@ struct App {
     maildir: PathBuf,
     store: IdentStore,
     sender: Sender,
-    retry: RetryConfig,
+    retries: Retries,
+    reported: ReportedAddresses,
     trigger_sender: mpsc::Sender<usize>,
     mailboxes: Vec<ListMailbox>,
     known: HashMap<String, usize>,
     /// Mailbox folders that are not (yet) a working mailinglist.
     pending: HashSet<String>,
-    /// (list, address) pairs already reported as invalid. Only in memory, so
-    /// a broken entry is reported again after a restart, but not with every
-    /// mail of its list.
-    reported_invalid: HashSet<(String, String)>,
 }
 
 impl App {
@@ -198,14 +197,13 @@ impl App {
         self.mailboxes.push(ListMailbox {
             name: name.into(),
             new,
-            retries: Retries::new(self.retry),
         });
         info!("Handling mailinglist {name}");
         self.scan(id).await;
     }
 
-    async fn scan(&mut self, id: usize) {
-        let mailbox = &mut self.mailboxes[id];
+    async fn scan(&self, id: usize) {
+        let mailbox = &self.mailboxes[id];
         let paths = match scanner::scan(&mailbox.new).await {
             Ok(paths) => paths,
             Err(e) => {
@@ -213,12 +211,16 @@ impl App {
                 return;
             }
         };
-        mailbox.retries.retain(&paths);
-        let now = Instant::now();
-        let paths: Vec<PathBuf> = paths
-            .into_iter()
-            .filter(|path| mailbox.retries.is_due(path, now))
-            .collect();
+        let now = SystemTime::now();
+        // Without the retry state, trying everything again could hammer a
+        // server that is down, so the mails rather wait.
+        let paths = match self.retries.due(&mailbox.new, paths, now).await {
+            Ok(paths) => paths,
+            Err(e) => {
+                error!("Could not read retries for {:?}: {e}", mailbox.new);
+                return;
+            }
+        };
         if paths.is_empty() {
             return;
         }
@@ -229,52 +231,79 @@ impl App {
                 return;
             }
         };
-        let notifier = MailNotifier::new(&self.sender);
+        let notifier = MailNotifier::new(&self.sender, QedNotificationTexts);
         for invalid in &list.invalid_addresses {
-            let key = (mailbox.name.clone(), invalid.address.clone());
-            if self.reported_invalid.contains(&key) {
-                continue;
-            }
-            warn!(
-                "Leaving out invalid address {:?} of {}: {}",
-                invalid.address, mailbox.name, invalid.reason
-            );
-            let notification = Notification::InvalidAddress {
-                list: mailbox.name.clone(),
-                address: invalid.address.clone(),
-                reason: invalid.reason.clone(),
-            };
-            // Not marked as reported on failure, so it is tried with the next mail.
-            match notifier.notify(&notification).await {
-                Ok(()) => {
-                    self.reported_invalid.insert(key);
-                }
-                Err(e) => error!("Could not send notification ({e}): {notification}"),
-            }
+            self.report_invalid(&notifier, &mailbox.name, invalid).await;
         }
         for path in paths {
             match handle_mail(&list, &self.store, &self.sender, &notifier, &path).await {
                 Ok(outcome) => {
-                    mailbox.retries.forget(&path);
+                    self.forget_retry(&path).await;
                     info!("Handled {path:?}: {outcome:?}");
                 }
                 Err(e) => {
                     let received = tokio::fs::metadata(&path)
                         .await
                         .map(|metadata| retry::arrival(&metadata));
-                    if received.is_ok_and(|received| {
-                        mailbox.retries.is_expired(received, SystemTime::now())
-                    }) {
+                    if received.is_ok_and(|received| self.retries.is_expired(received, now)) {
                         match give_up(&path, &e, &notifier).await {
-                            Ok(_) => mailbox.retries.forget(&path),
+                            Ok(_) => self.forget_retry(&path).await,
                             Err(io) => error!("Could not move {path:?} to failed: {io}"),
                         }
                     } else {
-                        let delay = mailbox.retries.failed(&path, now);
-                        error!("Could not handle {path:?}, will retry in {delay:?}: {e}");
+                        match self.retries.failed(&mailbox.new, &path, now).await {
+                            Ok(delay) => {
+                                error!("Could not handle {path:?}, will retry in {delay:?}: {e}")
+                            }
+                            Err(db) => error!(
+                                "Could not handle {path:?}: {e}. Could not store the retry \
+                                 either, so it is tried again with the next scan: {db}"
+                            ),
+                        }
                     }
                 }
             }
+        }
+    }
+
+    /// A stale entry does no harm: it is removed once the mail is gone.
+    async fn forget_retry(&self, path: &Path) {
+        if let Err(e) = self.retries.forget(path).await {
+            error!("Could not forget the retries of {path:?}: {e}");
+        }
+    }
+
+    async fn report_invalid(
+        &self,
+        notifier: &impl Notifier,
+        list: &str,
+        invalid: &UnsendableAddress,
+    ) {
+        match self.reported.is_reported(&invalid.address).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => {
+                error!("Could not look up reported addresses: {e}");
+                return;
+            }
+        }
+        warn!(
+            "Leaving out invalid address {:?} of {list}: {}",
+            invalid.address, invalid.reason
+        );
+        let notification = Notification::InvalidAddress {
+            list: list.to_string(),
+            address: invalid.address.clone(),
+            reason: invalid.reason.clone(),
+        };
+        // Only marked once sent, so a failed notification is tried again with
+        // the next mail of the list.
+        if let Err(e) = notifier.notify(&notification).await {
+            error!("Could not send notification ({e}): {notification:?}");
+            return;
+        }
+        if let Err(e) = self.reported.mark_reported(&invalid.address, list).await {
+            error!("Could not remember reporting {:?}: {e}", invalid.address);
         }
     }
 }
@@ -322,7 +351,16 @@ async fn main() -> Result<()> {
     let pool = sqlx::MySqlPool::connect(&database_url)
         .await
         .wrap_err("Could not connect to the qeddb")?;
-    let store = IdentStore::open(settings.ident_db.unwrap_or("idents.sqlite".into())).await?;
+    let state = state::open(settings.state_db.unwrap_or("state.sqlite".into()))
+        .await
+        .wrap_err("Could not open the state database")?;
+    let store = IdentStore::with_pool(state.clone()).await?;
+    let retries = Retries::open(state.clone(), retry)
+        .await
+        .wrap_err("Could not open the retries")?;
+    let reported = ReportedAddresses::open(state)
+        .await
+        .wrap_err("Could not open the reported addresses")?;
     let sender = Sender::new(owner, store.clone(), transport).wrap_err("Invalid smtp_url")?;
 
     let (trigger_sender, mut trigger_receiver) = channel(4);
@@ -337,12 +375,12 @@ async fn main() -> Result<()> {
         maildir,
         store,
         sender,
-        retry,
+        retries,
+        reported,
         trigger_sender,
         mailboxes: vec![],
         known: HashMap::new(),
         pending: HashSet::new(),
-        reported_invalid: HashSet::new(),
     };
 
     let mut rescan = tokio::time::interval(RESCAN_INTERVAL);

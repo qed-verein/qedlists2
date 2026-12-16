@@ -13,8 +13,9 @@ maildir = "/var/mail/lists"
 # Default: the `DATABASE_URL` environment variable.
 database_url = "mysql://user:password@localhost/qeddb"
 
-# Sqlite file for identification of original mails we can reply to.
-# ident_db = "idents.sqlite"
+# Sqlite file for our state: the original mails we can reply to, mails
+# waiting for a retry and invalid addresses that were already reported.
+# state_db = "state.sqlite"
 
 # How mails are sent: "smtp" (to `smtp_url`) or "sendmail" (local binary).
 # transport = "smtp"
