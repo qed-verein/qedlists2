@@ -138,7 +138,14 @@ impl Sender {
         if recipients.is_empty() {
             return Err(SendError::NoRecipients);
         }
-        let envelope = lettre::address::Envelope::new(Some(to_address(&self.owner)?), recipients)?;
+        // Bounces are forwarded with the empty sender as well, so a bounce of the
+        // forward does not loop back to the list.
+        let envelope_from = if forward.null_sender {
+            None
+        } else {
+            Some(to_address(&self.owner)?)
+        };
+        let envelope = lettre::address::Envelope::new(envelope_from, recipients)?;
         self.transport.send_raw(&envelope, &message).await?;
         Ok(())
     }

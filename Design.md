@@ -121,9 +121,33 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5322 (Abschnitte 3.6.2 und 3.6.3)
 
+### Leerer Envelope-Absender (Bounces)
+
+- **Code:** `IncomingMail::parse` (`src/logic/mod.rs`), `Forward::null_sender`
+- **Was/Wieso:** Bounces und andere Zustellbenachrichtigungen haben den leeren Absender `Return-Path: <>`. Das ist kein fehlender Absender, sonst kämen Bounces an den Owner (`webmaster@`) nie an. Listen, an die jede:r schreiben darf, leiten sie weiter. Bei Listen mit `Access::Only` ist der `From` eines Bounces (z.B. `MAILER-DAEMON@…`) nicht erlaubt, sie werden also nicht angenommen.
+- **Quellen:**
+  - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitte 4.5.5 und 6.1)
+  - https://www.rfc-editor.org/rfc/rfc3464 (Delivery Status Notifications)
+
+### Wer schreiben darf: `Policy` statt einzelner Schalter
+
+- **Code:** `Policy`, `Access`, `Unaccepted` (`src/interface/policy.rs`), `Forwarder::check_access` und `Forwarder::unaccepted` (`src/logic/mod.rs`), `QEDMailinglist::policy` (`src/qeddb/mailinglist.rs`)
+- **Was/Wieso:** Eine Liste beschreibt, wer neue Mails schicken darf (`senders`), wer über eine Ident antworten darf (`repliers`, `None` heißt: die Liste unterstützt keine Antworten, Mails an eine Ident werden sofort abgelehnt; `Some(Access::nobody())` heißt dagegen: Antworten gibt es, aber jede wird nicht angenommen, also z.B. zur Moderation zurückgehalten), welcher Spam gefiltert wird (`spam`) und was mit nicht angenommenen Mails passiert (`unaccepted`: zur Moderation zurückhalten oder ablehnen). Authentifizierung ist dabei bewusst nicht einstellbar: `Access::Only` prüft immer die authentifizierte Adresse (s.u.), `Access::Everyone` schaut sie nie an. Eine Liste kann also keiner Adresse vertrauen, die gefälscht sein könnte, und Listen wie Vorstand oder webmaster, an die jede:r schreiben darf, verlieren keine Mails, nur weil der Mailserver der Absender:in falsch konfiguriert ist. Eine unmoderierte Liste (`moderation_state = never`) ist einfach `senders: Everyone` mit `unaccepted: Reject`. Sie hält also nie Mails zurück, lehnt aber z.B. Antworten über eine Ident von Nicht-Empfänger:innen ab. Spam wird nie abgelehnt, weil auch legitime Mails leicht als Spam eingestuft werden: Unmoderierte Listen ignorieren ihn (`SpamPolicy::Ignore`), moderierte Listen filtern ihn (`SpamPolicy::FilterSpam`) und halten ihn damit zur Moderation zurück.
+
+### Authentifiziert wird `From` über DMARC
+
+- **Code:** `Forwarder::check_access` (`src/logic/mod.rs`)
+- **Was/Wieso:** Bei `Access::Only` muss die `From`-Adresse erlaubt sein und DMARC muss `pass` ergeben. DMARC beweist, dass die Mail von der Domain in `From` kommt (über eine passende SPF- oder DKIM-Prüfung). Den Local Part kann keine dieser Prüfungen beweisen, dafür vertrauen wir dem Mailprovider des Mitglieds, dass er seine Nutzer:innen nur ihre eigenen Adressen verwenden lässt. Für die eigene Domain schicken nur Tools, die wir selbst kontrollieren. Den Envelope-Absender prüfen wir nicht:
+  - Er wird den Empfänger:innen nicht gezeigt. Würden wir ihn prüfen, könnte ein erlaubtes Mitglied mit beliebigem `From` schreiben.
+  - Er ist oft eine technische Adresse (Bounce-Adressen von Newsletter-Diensten, umgeschriebene Adressen bei Weiterleitungen).
+  - SPF allein beweist weniger als DMARC: Ein SPF-Eintrag, der geteilte Server eines Hosters erlaubt, lässt auch dessen andere Kund:innen durch. Ein SPF-Pass mit derselben Domain wie `From` ist ohnehin schon ein DMARC-Pass, sofern die Domain einen DMARC-Eintrag hat. Wir gehen davon aus, dass alle Mailprovider unserer Mitglieder DMARC, DKIM und SPF richtig veröffentlichen. Wo das nicht stimmt, werden Mails von Mitgliedern auf moderierten Listen zurückgehalten. Das fällt dann im Hold-Ordner auf.
+- **Quellen:**
+  - https://www.rfc-editor.org/rfc/rfc7489 (DMARC, Abschnitt 3.1: Alignment)
+  - https://www.rfc-editor.org/rfc/rfc7208 (SPF)
+
 ### Ergebnisse der rspamd-Prüfungen (SPF, DMARC, Spam)
 
-- **Code:** `src/logic/rspamd.rs`, `QEDMailinglist::spam_filter` (`src/qeddb/mailinglist.rs:176`)
+- **Code:** `src/logic/rspamd.rs`
 - **Was/Wieso:** Wir lesen `Authentication-Results`, `X-Rspamd-Action` und `X-Spam`, statt selbst zu prüfen. Das ist nur sicher, wenn rspamd Kopien dieser Header entfernt, die der Absender mitgeschickt hat, sonst könnte sich jede:r ein "pass" ausstellen. `X-Rspamd-Action` wird nur mit `extended_spam_headers` gesetzt.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc8601 (`Authentication-Results`, Abschnitt 5: Entfernen gefälschter Kopien)
@@ -186,6 +210,14 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitte 3.3 und 4.5.5)
   - https://www.rfc-editor.org/rfc/rfc7960 (Abschnitt zu Mailinglisten)
 
+### Bounces werden mit leerem Envelope-Absender weitergeleitet
+
+- **Code:** `Forward::null_sender`, `Sender::forward` (`src/sender/mod.rs`)
+- **Was/Wieso:** Kam eine Mail mit leerem Absender (ein Bounce), schicken wir auch die Weiterleitung mit `MAIL FROM:<>`. Schlägt die Zustellung der Weiterleitung fehl, entsteht so kein neuer Bounce an den Owner, der wieder weitergeleitet würde und wieder bouncen könnte (Bounce-Schleife). Mit dem `sendmail`-Transport geht das nicht: `lettre` lässt dort bei leerem Absender `-f` weg, und `sendmail` nimmt dann den aufrufenden Benutzer als Absender.
+- **Quellen:**
+  - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitt 4.5.5: auf Mails mit leerem Absender werden keine Bounces geschickt)
+  - https://cr.yp.to/proto/mailloops.txt
+
 ### `List-*`-Header
 
 - **Code:** `new_headers` (`src/sender/rewrite.rs`)
@@ -245,7 +277,6 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 Beim Sammeln dieser Infos sind ein paar Dinge zur Verbesserung aufgefalle:
 
-- **Mails mit leerem Absender (`Return-Path: <>`) werden abgelehnt.** So kommen Bounces an (RFC 5321, Abschnitt 4.5.5). Da unser Envelope-Absender der Owner ist, sollten Bounces von Listenmails die Listen ohnehin nicht erreichen, aber wir müssen eventuell die Owner-Adresse besonders betrachten.
 - **Kein One-Click-Austragen.** Gmail und Yahoo verlangen von Massenversendern (über 5000 Mails am Tag an Gmail) `List-Unsubscribe` mit einem HTTPS-Link plus `List-Unsubscribe-Post` (RFC 8058). Das ist deutlich mehr, als der QED verschickt, der CdE könnte aber dahin kommen?
   - https://www.rfc-editor.org/rfc/rfc8058
   - https://support.google.com/a/answer/81126

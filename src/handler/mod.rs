@@ -76,7 +76,7 @@ pub async fn handle_mail(
                     "Mail held for moderation",
                     &format!(
                         "There is a mail held for moderation:\nEnvelope From:{}\nFrom: {}\nTo: {}\nReason{reason}",
-                        incoming.envelope_from, incoming.from, incoming.recipient
+                        crate::logic::envelope_display(&incoming.envelope_from), incoming.from, incoming.recipient
                     ),
                 )
                 .await?;
@@ -207,7 +207,7 @@ mod tests {
     ) -> PathBuf {
         let path = mailbox.join(MailFolder::New).join(name);
         let mail = format!(
-            "Return-Path: <{envelope_from}>\nDelivered-To: {recipient}\nFrom: {from}\nTo: {recipient}\nSubject: Hallo\n\nText\n"
+            "Return-Path: <{envelope_from}>\nDelivered-To: {recipient}\nAuthentication-Results: mx; dmarc=pass\nFrom: {from}\nTo: {recipient}\nSubject: Hallo\n\nText\n"
         );
         std::fs::write(&path, mail).unwrap();
         path
@@ -326,6 +326,29 @@ mod tests {
                 .join("garbage")
                 .exists()
         );
+    }
+
+    #[tokio::test]
+    async fn bounces_are_forwarded_with_the_empty_sender() {
+        let mut s = setup("bounce").await;
+        // unmoderated, like the owner list
+        let list = MockMailinglist::vorstand();
+        let path = deliver(
+            &s.mailbox,
+            "bounce",
+            "",
+            "vorstand@qed-verein.de",
+            "Mail Delivery System <MAILER-DAEMON@example.org>",
+        );
+        assert_eq!(
+            handle_mail(&list, &s.store, &s.sender, &path)
+                .await
+                .unwrap(),
+            Outcome::Forwarded
+        );
+        let sent = s.sent.recv().await.unwrap();
+        assert_eq!(sent.from, "");
+        assert_eq!(sent.to, ["v1@qed-verein.de", "v2@qed-verein.de"]);
     }
 
     #[tokio::test]

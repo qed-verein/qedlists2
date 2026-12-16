@@ -1,5 +1,7 @@
 use crate::idents::IDENT_LENGTH;
-use crate::interface::{CheckResults, FilterAction, MailAddress, Mailinglist, Violation};
+use crate::interface::{
+    Access, AuthResult, CheckResults, MailAddress, Mailinglist, Policy, SpamResult, Unaccepted,
+};
 use mail_parser::{HeaderName, Mailbox, Message};
 
 mod rspamd;
@@ -13,8 +15,9 @@ const MAX_LOCAL_PART_LENGTH: usize = 64;
 /// A mail that has been received for a list, reduced to what the logic needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IncomingMail {
-    /// The sender of the SMTP transaction (`Return-Path`).
-    pub envelope_from: MailAddress,
+    /// The sender of the SMTP transaction (`Return-Path`). `None` for the
+    /// empty sender (`<>`) of bounces and other delivery notifications.
+    pub envelope_from: Option<MailAddress>,
     /// The recipient of the SMTP transaction (`Delivered-To`), possibly with ident.
     pub recipient: MailAddress,
     pub from: MailAddress,
@@ -48,6 +51,10 @@ pub struct Forward {
     /// If set, the original has to be stored and the resulting ident has to be
     /// added to `from`.
     pub remember: Option<StoredOriginal>,
+    /// Send with the empty envelope sender instead of the owner, because the
+    /// mail itself came with one (a bounce). Bounces of it are then dropped
+    /// instead of coming back to the list.
+    pub null_sender: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -55,7 +62,7 @@ pub enum Action {
     Forward(Forward),
     HoldForModeration {
         moderators: Vec<MailAddress>,
-        reason: ModerationReason,
+        reason: NotAccepted,
     },
     Reject(RejectReason),
 }
@@ -72,20 +79,27 @@ pub enum RejectReason {
     Loop,
     #[error("Address of the list is too long to add an ident")]
     AddressTooLong,
-    #[error("Mail filtered by the list's spam filter: {0}")]
-    SpamFilter(Violation),
     #[error("Automatic mail (e.g. auto-reply) to a reply address")]
     AutomaticReply,
+    #[error("{0} (the list does not hold mails for moderation)")]
+    NotAccepted(NotAccepted),
 }
 
+/// Why the list's [`Policy`] does not accept a mail. Depending on
+/// [`Policy::unaccepted`] it is held for moderation or rejected.
 #[derive(Debug, PartialEq, Eq, Clone, thiserror::Error)]
-pub enum ModerationReason {
-    #[error("Invalid replier: {0}")]
-    InvalidReplier(MailAddress),
-    #[error("Invalid sender: {0}")]
-    InvalidSender(MailAddress),
-    #[error("Mail filtered by the list's spam filter: {0}")]
-    SpamFilter(Violation),
+pub enum NotAccepted {
+    #[error("{0} may not send to the list")]
+    UnknownSender(MailAddress),
+    #[error("{0} may not reply on behalf of the list")]
+    UnknownReplier(MailAddress),
+    #[error("{address} could not be authenticated (DMARC: {dmarc:?})")]
+    Unauthenticated {
+        address: MailAddress,
+        dmarc: AuthResult,
+    },
+    #[error("Classified as {0:?} by the spam filter")]
+    Spam(SpamResult),
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, thiserror::Error)]
@@ -98,6 +112,14 @@ pub enum ProcessingError {
     MissingEnvelopeFrom,
     #[error("Missing or invalid Delivered-To header (envelope recipient)")]
     MissingRecipient,
+}
+
+/// Shows an envelope sender like in SMTP, `<>` for the empty one.
+pub fn envelope_display(sender: &Option<MailAddress>) -> String {
+    match sender {
+        Some(address) => address.to_string(),
+        None => "<>".to_string(),
+    }
 }
 
 /// Identifies a list in stored originals and loop markers.
@@ -179,9 +201,14 @@ impl IncomingMail {
         let recipient = first_envelope(HeaderName::DeliveredTo)
             .and_then(|text| MailAddress::parse_with_ident(text).ok())
             .ok_or(ProcessingError::MissingRecipient)?;
-        let envelope_from = first_envelope(HeaderName::ReturnPath)
-            .and_then(|text| MailAddress::new(text).ok())
-            .ok_or(ProcessingError::MissingEnvelopeFrom)?;
+        // `<>` is the empty sender of bounces, not a missing one.
+        let envelope_from = match first_envelope(HeaderName::ReturnPath) {
+            Some("") => None,
+            Some(text) => {
+                Some(MailAddress::new(text).map_err(|_| ProcessingError::MissingEnvelopeFrom)?)
+            }
+            None => return Err(ProcessingError::MissingEnvelopeFrom),
+        };
 
         Ok(Self {
             envelope_from,
@@ -210,11 +237,9 @@ impl Forwarder {
         if mail.processed_by.contains(&list_id) {
             return Action::Reject(RejectReason::Loop);
         }
-        if let Some(violation) = list.spam_filter().evaluate(&mail.checks) {
-            return match list.spam_filter().action {
-                FilterAction::Hold => Self::hold(list, ModerationReason::SpamFilter(violation)),
-                FilterAction::Reject => Action::Reject(RejectReason::SpamFilter(violation)),
-            };
+        let policy = list.policy();
+        if policy.spam.is_violated_by(mail.checks.spam) {
+            return Self::unaccepted(&policy, NotAccepted::Spam(mail.checks.spam));
         }
         // A reply via ident goes to the (often external) original sender, so
         // an out-of-office of a list member must not be relayed there. This is
@@ -223,15 +248,16 @@ impl Forwarder {
         if mail.automatic && mail.recipient.ident().is_some() {
             return Action::Reject(RejectReason::AutomaticReply);
         }
-        if !list.allows_sender(&mail.envelope_from) {
-            return Self::hold(
-                list,
-                ModerationReason::InvalidSender(mail.envelope_from.clone()),
-            );
-        }
         let ident = mail.recipient.ident();
-        if ident.is_some() && !list.supports_replies() {
-            return Action::Reject(RejectReason::IdentOnListWithoutReplies);
+        let access = match (ident, &policy.repliers) {
+            (None, _) => Self::check_access(&policy.senders, mail, NotAccepted::UnknownSender),
+            (Some(_), None) => return Action::Reject(RejectReason::IdentOnListWithoutReplies),
+            (Some(_), Some(repliers)) => {
+                Self::check_access(repliers, mail, NotAccepted::UnknownReplier)
+            }
+        };
+        if let Err(reason) = access {
+            return Self::unaccepted(&policy, reason);
         }
 
         let from_with =
@@ -244,6 +270,7 @@ impl Forwarder {
                 reply_to,
                 x_original_from: mail.from.clone(),
                 remember,
+                null_sender: mail.envelope_from.is_none(),
             })
         };
         // Reply-To if set, otherwise From
@@ -256,7 +283,7 @@ impl Forwarder {
 
         let list_to = || vec![list.public_address()];
 
-        if !list.supports_replies() {
+        if policy.repliers.is_none() {
             let reply_to = if list.reply_to_original() {
                 reply_address
             } else {
@@ -294,12 +321,6 @@ impl Forwarder {
             );
         }
 
-        if !list.allows_replier(&mail.envelope_from) {
-            return Self::hold(
-                list,
-                ModerationReason::InvalidReplier(mail.envelope_from.clone()),
-            );
-        }
         match original {
             None => Action::Reject(RejectReason::UnknownIdent),
             Some(original) if original.list != list_id => {
@@ -315,7 +336,7 @@ impl Forwarder {
                     .chain(
                         list.receivers()
                             .into_iter()
-                            .filter(|receiver| *receiver != mail.envelope_from),
+                            .filter(|receiver| *receiver != mail.from),
                     )
                     .collect(),
                 vec![],
@@ -324,10 +345,36 @@ impl Forwarder {
         }
     }
 
-    fn hold(list: &impl Mailinglist, reason: ModerationReason) -> Action {
-        Action::HoldForModeration {
-            moderators: list.moderators(),
-            reason: reason,
+    /// Whether `access` admits the mail. [`Access::Only`] checks the `From`
+    /// address and the DMARC result. Only `From` which was authenticated by
+    /// DMARC can be trusted.
+    fn check_access(
+        access: &Access,
+        mail: &IncomingMail,
+        unknown: fn(MailAddress) -> NotAccepted,
+    ) -> Result<(), NotAccepted> {
+        match access {
+            Access::Everyone => Ok(()),
+            Access::Only(allowed) if !allowed.contains(&mail.from) => {
+                Err(unknown(mail.from.clone()))
+            }
+            Access::Only(_) if mail.checks.dmarc != AuthResult::Pass => {
+                Err(NotAccepted::Unauthenticated {
+                    address: mail.from.clone(),
+                    dmarc: mail.checks.dmarc,
+                })
+            }
+            Access::Only(_) => Ok(()),
+        }
+    }
+
+    fn unaccepted(policy: &Policy, reason: NotAccepted) -> Action {
+        match &policy.unaccepted {
+            Unaccepted::Hold { moderators } => Action::HoldForModeration {
+                moderators: moderators.clone(),
+                reason,
+            },
+            Unaccepted::Reject => Action::Reject(RejectReason::NotAccepted(reason)),
         }
     }
 }
@@ -335,8 +382,8 @@ impl Forwarder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interface::SpamPolicy;
     use crate::interface::mock::MockMailinglist;
-    use crate::interface::{AuthPolicy, AuthResult, SpamFilter, SpamPolicy, SpamResult};
     use mail_parser::MessageParser;
 
     fn addr(address: &str) -> MailAddress {
@@ -345,12 +392,17 @@ mod tests {
 
     fn mail(envelope_from: &str, recipient: &str) -> IncomingMail {
         IncomingMail {
-            envelope_from: addr(envelope_from),
+            envelope_from: Some(addr(envelope_from)),
             recipient: addr(recipient),
             from: MailAddress::with_name("Max Muster", envelope_from).unwrap(),
             reply_to: vec![],
             processed_by: vec![],
-            checks: CheckResults::default(),
+            // `From` authenticated, no spam
+            checks: CheckResults {
+                spf: AuthResult::Pass,
+                dmarc: AuthResult::Pass,
+                spam: SpamResult::Ham,
+            },
             automatic: false,
         }
     }
@@ -455,21 +507,133 @@ mod tests {
         assert!(forward.remember.is_none());
     }
 
-    #[test]
-    fn reply_by_non_replier_is_held() {
-        let list = MockMailinglist::vorstand();
-        let incoming = mail("evil@example.org", "vorstand+abc@qed-verein.de");
-        let original = StoredOriginal {
+    fn webmaster() -> Vec<MailAddress> {
+        vec![addr("webmaster@qed-verein.de")]
+    }
+
+    /// The Vorstand, but only `senders` may write and the webmaster moderates.
+    fn moderated_vorstand(senders: &[&str]) -> MockMailinglist {
+        let mut list = MockMailinglist::vorstand();
+        list.policy.senders = Access::Only(senders.iter().map(|a| addr(a)).collect());
+        list.policy.unaccepted = Unaccepted::Hold {
+            moderators: webmaster(),
+        };
+        list
+    }
+
+    fn original() -> StoredOriginal {
+        StoredOriginal {
             list: "vorstand@qed-verein.de".into(),
             reply_to: vec![addr("max@example.org")],
-        };
+        }
+    }
+
+    fn held(reason: NotAccepted) -> Action {
+        Action::HoldForModeration {
+            moderators: webmaster(),
+            reason,
+        }
+    }
+
+    #[test]
+    fn reply_by_non_replier_is_held() {
+        // may write to the list, but not reply on its behalf
+        let list = moderated_vorstand(&["evil@example.org"]);
+        let incoming = mail("evil@example.org", "vorstand+abc@qed-verein.de");
         assert_eq!(
-            Forwarder::process(&list, &incoming, Some(&original)),
-            Action::HoldForModeration {
-                moderators: list.moderators.clone(),
-                reason: ModerationReason::InvalidReplier(addr("evil@example.org"))
-            }
+            Forwarder::process(&list, &incoming, Some(&original())),
+            held(NotAccepted::UnknownReplier(addr("evil@example.org")))
         );
+    }
+
+    #[test]
+    fn replies_nobody_may_send_are_held_not_rejected() {
+        // replies are supported, but each one needs a moderator
+        let mut list = moderated_vorstand(&[]);
+        list.policy.repliers = Some(Access::nobody());
+        let incoming = mail("v1@qed-verein.de", "vorstand+abc@qed-verein.de");
+        assert_eq!(
+            Forwarder::process(&list, &incoming, Some(&original())),
+            held(NotAccepted::UnknownReplier(addr("v1@qed-verein.de")))
+        );
+        // without replies the ident is rejected before any moderation
+        list.policy.repliers = None;
+        assert_eq!(
+            Forwarder::process(&list, &incoming, Some(&original())),
+            Action::Reject(RejectReason::IdentOnListWithoutReplies)
+        );
+    }
+
+    #[test]
+    fn replies_do_not_need_to_be_allowed_senders() {
+        let list = moderated_vorstand(&[]);
+        let incoming = mail("v1@qed-verein.de", "vorstand+abc@qed-verein.de");
+        forward(Forwarder::process(&list, &incoming, Some(&original())));
+    }
+
+    #[test]
+    fn unmoderated_lists_reject_instead_of_holding() {
+        let list = MockMailinglist::vorstand();
+        let incoming = mail("evil@example.org", "vorstand+abc@qed-verein.de");
+        assert_eq!(
+            Forwarder::process(&list, &incoming, Some(&original())),
+            Action::Reject(RejectReason::NotAccepted(NotAccepted::UnknownReplier(
+                addr("evil@example.org")
+            )))
+        );
+    }
+
+    #[test]
+    fn forged_replier_is_not_accepted() {
+        // the envelope sender of a member does not help without DMARC on From
+        let list = MockMailinglist::vorstand();
+        for dmarc in [AuthResult::None, AuthResult::Fail, AuthResult::SoftFail] {
+            let mut incoming = mail("v1@qed-verein.de", "vorstand+abc@qed-verein.de");
+            incoming.checks.dmarc = dmarc;
+            assert_eq!(
+                Forwarder::process(&list, &incoming, Some(&original())),
+                Action::Reject(RejectReason::NotAccepted(NotAccepted::Unauthenticated {
+                    address: addr("v1@qed-verein.de"),
+                    dmarc,
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn allowed_senders_are_checked_on_the_authenticated_from() {
+        let list = moderated_vorstand(&["max@example.org"]);
+        // an allowed envelope sender does not make a foreign From allowed
+        let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        incoming.from = addr("other@example.org");
+        assert_eq!(
+            Forwarder::process(&list, &incoming, None),
+            held(NotAccepted::UnknownSender(addr("other@example.org")))
+        );
+        // and an allowed From has to be authenticated
+        let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        incoming.checks.dmarc = AuthResult::None;
+        incoming.checks.spf = AuthResult::Pass;
+        assert_eq!(
+            Forwarder::process(&list, &incoming, None),
+            held(NotAccepted::Unauthenticated {
+                address: addr("max@example.org"),
+                dmarc: AuthResult::None
+            })
+        );
+        // whatever the envelope sender is
+        let mut incoming = mail("bounces+123@mailer.example.net", "vorstand@qed-verein.de");
+        incoming.from = addr("max@example.org");
+        forward_of(&list, &incoming);
+    }
+
+    #[test]
+    fn lists_open_to_everyone_ignore_authentication() {
+        let list = MockMailinglist::vorstand();
+        let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        incoming.checks.spf = AuthResult::Fail;
+        incoming.checks.dmarc = AuthResult::Fail;
+        forward_of(&list, &incoming);
     }
 
     #[test]
@@ -648,66 +812,63 @@ mod tests {
         );
     }
 
-    fn failing_checks() -> CheckResults {
-        CheckResults {
-            spf: AuthResult::Fail,
-            dmarc: AuthResult::Pass,
-            spam: SpamResult::Spam,
-        }
+    fn spam() -> IncomingMail {
+        let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        incoming.checks.spam = SpamResult::Spam;
+        incoming
     }
 
     #[test]
-    fn mails_violating_the_spam_filter_are_held() {
-        let mut list = MockMailinglist::vorstand();
-        list.spam_filter = SpamFilter {
-            spf: AuthPolicy::RejectFail,
-            ..SpamFilter::DISABLED
-        };
-        let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
-        incoming.checks = failing_checks();
+    fn spam_is_held_by_moderated_lists() {
+        let mut list = moderated_vorstand(&["max@example.org"]);
+        list.policy.spam = SpamPolicy::FilterSpam;
         assert_eq!(
-            Forwarder::process(&list, &incoming, None),
-            Action::HoldForModeration {
-                moderators: list.moderators(),
-                reason: ModerationReason::SpamFilter(Violation::Spf(AuthResult::Fail))
-            }
+            Forwarder::process(&list, &spam(), None),
+            held(NotAccepted::Spam(SpamResult::Spam))
         );
     }
 
     #[test]
-    fn mails_violating_the_spam_filter_can_be_rejected() {
+    fn spam_is_rejected_by_unmoderated_lists() {
         let mut list = MockMailinglist::vorstand();
-        list.spam_filter = SpamFilter {
-            dmarc: AuthPolicy::RequirePass,
-            spam: SpamPolicy::RejectSpam,
-            action: FilterAction::Reject,
-            ..SpamFilter::DISABLED
-        };
-        let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
-        incoming.checks = failing_checks();
+        list.policy.spam = SpamPolicy::FilterSpam;
         assert_eq!(
-            Forwarder::process(&list, &incoming, None),
-            Action::Reject(RejectReason::SpamFilter(Violation::Spam(SpamResult::Spam)))
+            Forwarder::process(&list, &spam(), None),
+            Action::Reject(RejectReason::NotAccepted(NotAccepted::Spam(
+                SpamResult::Spam
+            )))
         );
     }
 
     #[test]
-    fn spam_filter_only_applies_to_enabled_checks() {
+    fn spam_is_forwarded_if_the_list_ignores_it() {
+        forward_of(&MockMailinglist::vorstand(), &spam());
+    }
+
+    fn bounce(recipient: &str) -> IncomingMail {
+        let mut incoming = mail("mailer-daemon@example.org", recipient);
+        incoming.envelope_from = None;
+        incoming.automatic = true;
+        incoming
+    }
+
+    #[test]
+    fn bounces_are_forwarded_by_lists_open_to_everyone_with_empty_sender() {
         let list = MockMailinglist::vorstand();
-        let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
-        incoming.checks = failing_checks();
-        forward_of(&list, &incoming);
+        let forward = forward_of(&list, &bounce("vorstand@qed-verein.de"));
+        assert!(forward.null_sender);
+        assert!(!forward_of(&list, &mail("max@example.org", "vorstand@qed-verein.de")).null_sender);
     }
 
     #[test]
-    fn missing_results_do_not_pass_a_strict_filter() {
-        let mut list = MockMailinglist::vorstand();
-        list.spam_filter = SpamFilter::default();
-        let incoming = mail("max@example.org", "vorstand@qed-verein.de");
-        assert!(matches!(
-            Forwarder::process(&list, &incoming, None),
-            Action::HoldForModeration { .. }
-        ));
+    fn bounces_are_held_by_moderated_lists() {
+        let list = moderated_vorstand(&["max@example.org"]);
+        assert_eq!(
+            Forwarder::process(&list, &bounce("vorstand@qed-verein.de"), None),
+            held(NotAccepted::UnknownSender(addr(
+                "mailer-daemon@example.org"
+            )))
+        );
     }
 
     #[test]
@@ -755,7 +916,7 @@ Hi\n";
     fn parses_mails_written_by_dovecot() {
         let message = MessageParser::new().parse(DOVECOT_MAIL).unwrap();
         let mail = IncomingMail::parse(&message).unwrap();
-        assert_eq!(mail.envelope_from.address(), "root@postfix.test");
+        assert_eq!(mail.envelope_from.unwrap().address(), "root@postfix.test");
         assert_eq!(mail.recipient.address(), "foo@qed-verein.de");
         assert_eq!(mail.recipient.ident(), Some("bar"));
         assert_eq!(mail.from.display_name(), Some("Me"));
@@ -765,6 +926,14 @@ Hi\n";
             ["a@example.org", "b@example.org"]
         );
         assert_eq!(mail.processed_by, ["foo@qed-verein.de"]);
+    }
+
+    #[test]
+    fn parses_the_empty_sender_of_bounces() {
+        let message = MessageParser::new()
+            .parse(b"Return-Path: <>\nDelivered-To: l@b.c\nFrom: MAILER-DAEMON@b.c\n\nx")
+            .unwrap();
+        assert_eq!(IncomingMail::parse(&message).unwrap().envelope_from, None);
     }
 
     #[test]
@@ -782,7 +951,11 @@ Hi\n";
             Err(ProcessingError::MultipleFrom)
         );
         assert_eq!(
-            parse(b"Return-Path: <>\nDelivered-To: l@b.c\nFrom: a@b.c\n\nx"),
+            parse(b"Delivered-To: l@b.c\nFrom: a@b.c\n\nx"),
+            Err(ProcessingError::MissingEnvelopeFrom)
+        );
+        assert_eq!(
+            parse(b"Return-Path: <nonsense>\nDelivered-To: l@b.c\nFrom: a@b.c\n\nx"),
             Err(ProcessingError::MissingEnvelopeFrom)
         );
         assert_eq!(

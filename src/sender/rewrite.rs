@@ -239,6 +239,7 @@ mod tests {
             reply_to: vec![addr(Some("Re Ply"), "reply@example.org")],
             x_original_from: addr(Some("Jörg"), "joerg@example.org"),
             remember: None,
+            null_sender: false,
         }
     }
 

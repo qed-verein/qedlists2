@@ -1,7 +1,5 @@
 use super::error::Error;
-use crate::interface::{
-    AuthPolicy, FilterAction, MailAddress, Mailinglist, SpamFilter, SpamPolicy,
-};
+use crate::interface::{Access, MailAddress, Mailinglist, Policy, SpamPolicy, Unaccepted};
 use std::vec::Vec;
 
 pub const DEFAULT_DOMAIN: &str = "qed-verein.de";
@@ -127,28 +125,33 @@ impl Mailinglist for QEDMailinglist {
         }
     }
 
-    fn supports_replies(&self) -> bool {
-        matches!(self.kind, Kind::Function | Kind::Organizers)
-    }
-
-    fn allows_sender(&self, address: &MailAddress) -> bool {
-        return match self.moderation_state {
-            ModerationState::Never => true,
-            ModerationState::Always => false,
-            ModerationState::UnknownSenders => self.senders.contains(address),
+    fn policy(&self) -> Policy {
+        let hold = || Unaccepted::Hold {
+            moderators: self.moderators.clone(),
         };
-    }
-
-    fn allows_replier(&self, address: &MailAddress) -> bool {
-        self.receivers.contains(address)
+        let (senders, spam, unaccepted) = match self.moderation_state {
+            ModerationState::Never => (Access::Everyone, SpamPolicy::Ignore, Unaccepted::Reject),
+            ModerationState::UnknownSenders => (
+                Access::Only(self.senders.clone()),
+                SpamPolicy::FilterSpam,
+                hold(),
+            ),
+            ModerationState::Always => (Access::nobody(), SpamPolicy::FilterSpam, hold()),
+        };
+        let repliers = match self.kind {
+            Kind::Function | Kind::Organizers => Some(Access::Only(self.receivers.clone())),
+            Kind::Manual | Kind::Participants | Kind::Exchange | Kind::Bulletin => None,
+        };
+        Policy {
+            senders,
+            repliers,
+            spam,
+            unaccepted,
+        }
     }
 
     fn receivers(&self) -> Vec<MailAddress> {
         self.receivers.clone()
-    }
-
-    fn moderators(&self) -> Vec<MailAddress> {
-        self.moderators.clone()
     }
 
     fn displayname(&self, name: &str) -> String {
@@ -171,27 +174,6 @@ impl Mailinglist for QEDMailinglist {
 
     fn reply_to_original(&self) -> bool {
         self.is_legacy()
-    }
-
-    fn spam_filter(&self) -> SpamFilter {
-        match self.kind {
-            Kind::Function => SpamFilter {
-                spf: AuthPolicy::RejectFail,
-                dmarc: AuthPolicy::RejectFail,
-                spam: SpamPolicy::Ignore,
-                action: FilterAction::Reject,
-            },
-            Kind::Manual
-            | Kind::Organizers
-            | Kind::Participants
-            | Kind::Exchange
-            | Kind::Bulletin => SpamFilter {
-                spf: AuthPolicy::RequirePass,
-                dmarc: AuthPolicy::RequirePass,
-                spam: SpamPolicy::RejectSpam,
-                action: FilterAction::Hold,
-            },
-        }
     }
 }
 
@@ -250,6 +232,47 @@ mod tests {
             from_address,
             display_name: title.to_string(),
         }
+    }
+
+    #[test]
+    fn policy_follows_the_moderation_state() {
+        let address = |a: &str| MailAddress::new(a).unwrap();
+        let mut list = list(Kind::Organizers, "wuerzburg27-orgas");
+        list.senders = vec![address("s@example.org")];
+        list.receivers = vec![address("r@example.org")];
+        list.moderators = vec![address("m@example.org")];
+        let hold = Unaccepted::Hold {
+            moderators: list.moderators.clone(),
+        };
+
+        let policy = list.policy();
+        assert_eq!(policy.senders, Access::Everyone);
+        assert_eq!(policy.repliers, Some(Access::Only(list.receivers.clone())));
+        assert_eq!(policy.unaccepted, Unaccepted::Reject);
+        assert_eq!(policy.spam, SpamPolicy::Ignore);
+
+        list.moderation_state = ModerationState::UnknownSenders;
+        let policy = list.policy();
+        assert_eq!(policy.senders, Access::Only(list.senders.clone()));
+        assert_eq!(policy.unaccepted, hold);
+        assert_eq!(policy.spam, SpamPolicy::FilterSpam);
+
+        list.moderation_state = ModerationState::Always;
+        let policy = list.policy();
+        assert_eq!(policy.senders, Access::nobody());
+        assert_eq!(policy.unaccepted, hold);
+        assert_eq!(policy.spam, SpamPolicy::FilterSpam);
+    }
+
+    #[test]
+    fn only_function_and_organizer_lists_support_replies() {
+        let supports = |kind, title| list(kind, title).policy().repliers.is_some();
+        assert!(supports(Kind::Function, "vorstand"));
+        assert!(supports(Kind::Organizers, "wuerzburg27-orgas"));
+        assert!(!supports(Kind::Participants, "wuerzburg27-teilis"));
+        assert!(!supports(Kind::Exchange, "wuerzburg27"));
+        assert!(!supports(Kind::Manual, "news"));
+        assert!(!supports(Kind::Bulletin, "newsletter"));
     }
 
     #[test]
