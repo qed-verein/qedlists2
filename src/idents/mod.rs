@@ -1,6 +1,7 @@
 use crate::interface::MailAddress;
 use crate::logic::StoredOriginal;
 use crate::state;
+use rand::distr::Distribution;
 use sqlx::SqlitePool;
 use std::path::Path;
 
@@ -57,7 +58,7 @@ impl IdentStore {
     pub async fn store(&self, original: &StoredOriginal) -> Result<String, IdentStoreError> {
         let mut tx = self.pool.begin().await?;
         let ident = loop {
-            let ident = generate_ident();
+            let ident = generate_ident(&mut rand::rng());
             let inserted =
                 sqlx::query("INSERT OR IGNORE INTO originals (ident, list) VALUES (?, ?)")
                     .bind(&ident)
@@ -111,9 +112,11 @@ impl IdentStore {
     }
 }
 
-fn generate_ident() -> String {
-    (0..IDENT_LENGTH)
-        .map(|_| ALPHABET[rand::random_range(0..ALPHABET.len())] as char)
+fn generate_ident(rng: &mut (impl rand::CryptoRng + rand::RngExt)) -> String {
+    let dist = rand::distr::slice::Choose::new(ALPHABET).unwrap();
+    dist.sample_iter(rng)
+        .take(IDENT_LENGTH)
+        .map(|&b| b as char)
         .collect()
 }
 
