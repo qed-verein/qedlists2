@@ -35,7 +35,7 @@ struct Cli {
 #[derive(Deserialize, Default, clap::Args, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 struct Settings {
-    /// Folder containing the mailboxes of the lists, expected in `<maildir>/<local part>`
+    /// Folder containing the mailboxes of the lists, expected in `<maildir>/<list title>/new`
     #[arg(long)]
     maildir: Option<PathBuf>,
     /// Connection URL of the qeddb (defaults to `DATABASE_URL`)

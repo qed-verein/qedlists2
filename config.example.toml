@@ -6,7 +6,7 @@
 # default; options without a default are required.
 
 # Folder containing the mailboxes of the lists, expected in
-# `<maildir>/<local part>/new`. Required.
+# `<maildir>/<list title>/new`. Required.
 maildir = "/var/mail/lists"
 
 # Connection URL of the qeddb (MySQL).
