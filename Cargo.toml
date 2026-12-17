@@ -22,3 +22,9 @@ tokio = { version = "1.54.1", features = ["full"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 rand = "0.10.4"
+
+[[test]]
+# These need a running test_setup, so don't turn them on by default
+name = "e2e"
+path = "tests/e2e/main.rs"
+test = false

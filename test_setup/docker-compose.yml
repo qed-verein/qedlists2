@@ -8,11 +8,27 @@ services:
       - ./dovecot/dovecot.conf:/etc/dovecot/dovecot.conf:ro
       - ./mail:/srv/mail
     ports:
-      - "127.0.0.1:1143:143"
+      - "127.0.0.1:${QEDLISTS_TEST_IMAP_PORT:-1143}:143"
 
   postfix:
     build: ./postfix
     depends_on:
       - dovecot
     ports:
-      - "127.0.0.1:2525:25"
+      - "127.0.0.1:${QEDLISTS_TEST_SMTP_PORT:-2525}:25"
+
+  qeddb:
+    image: mariadb:10.11
+    environment:
+      MARIADB_ROOT_PASSWORD: root
+      MARIADB_DATABASE: qeddb
+      MARIADB_USER: qedlists
+      MARIADB_PASSWORD: test
+    volumes:
+      - ./qeddb:/docker-entrypoint-initdb.d:ro
+    # This ensures databases lose any non-fixture-state between restarts
+    tmpfs:
+      - /var/lib/mysql
+    ports:
+      # Not 3306 by default to lessen change of conflict
+      - "127.0.0.1:${QEDLISTS_TEST_DB_PORT:-3307}:3306"
