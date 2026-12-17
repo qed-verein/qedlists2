@@ -15,6 +15,8 @@ starten. Dann ist verfügbar:
   - handlet + subaddressing
   - schreibt nicht-qed-Adressen auf `catchall.local` Domain um,
   - gibt alles für lokale Verteilung an dovecot weiter.
+- Mail-Queue (postfix): `127.0.0.1:2580` (`QEDLISTS_TEST_QUEUE_PORT`)
+  - schickt bei jeder Verbindung die aktuelle Queue (`postqueue -j`) und schließt sie dann.
 - IMAP (dovecot): `127.0.0.1:1143` (`QEDLISTS_TEST_IMAP_PORT`)
   - hat alle Nutzer, die unten gelistet sind,
   - Passwort ist jeweils `test`.
@@ -65,6 +67,7 @@ Jeder Test
 - startet das Binary mit eigenem Maildir und eigener State-Datenbank in einem temporären Ordner,
 - legt die eingehende Mail selbst in `new` der Liste, so wie dovecot es täte (inklusive `Return-Path`, `Delivered-To` und `Authentication-Results`, weil es kein rspamd gibt),
 - und wartet, bis die weitergeleiteten Mails über postfix und dovecot in `mail/qed-verein.de/<name>/` ankommen. Empfänger:innen haben das Token als `+`-Erweiterung, deshalb kommen sich parallele Tests nicht in die Quere.
+- Um zu prüfen, dass eine Mail _nicht_ ankommt, wartet er, bis das Binary alle Mails aus `new` verarbeitet hat und postfix nichts mehr für die Adresse in der Queue hat. Danach ist das Postfach endgültig.
 
 Schlägt ein Test fehl, enthält die Meldung das Log des Binaries, und der temporäre Ordner bleibt liegen. Sind die Ports lokal schon belegt, lassen sie sich mit den Umgebungsvariablen in Klammern oben ändern. Die Tests lesen dieselben Variablen, deshalb müssen sie für `docker compose` und `cargo test` gleich gesetzt sein, z.B.:
 
@@ -75,3 +78,7 @@ cargo test --test e2e
 ```
 
 Eine `test_setup/.env`-Datei liest nur `docker compose`, nicht die Tests.
+
+Auf langsamen Rechnern (z.B. in der CI) kann man mit `QEDLISTS_TEST_TIMEOUT_SECS` (default 5) einstellen, wie lange ein Test höchstens auf eine Mail wartet.
+
+`docker compose up -d --wait` wartet, bis alle Container bereit sind (siehe die `healthcheck`s), danach kann man die Tests direkt starten.

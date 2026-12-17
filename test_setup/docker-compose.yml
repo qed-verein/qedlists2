@@ -9,13 +9,26 @@ services:
       - ./mail:/srv/mail
     ports:
       - "127.0.0.1:${QEDLISTS_TEST_IMAP_PORT:-1143}:143"
+    healthcheck:
+      test: ["CMD", "doveadm", "service", "status"]
+      interval: 10s
+      start_period: 30s
+      start_interval: 1s
 
   postfix:
     build: ./postfix
     depends_on:
-      - dovecot
+      dovecot:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${QEDLISTS_TEST_SMTP_PORT:-2525}:25"
+      - "127.0.0.1:${QEDLISTS_TEST_QUEUE_PORT:-2580}:2580"
+    healthcheck:
+      # SMTP and the queue port (see postfix/start.sh)
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 25 && nc -z 127.0.0.1 2580"]
+      interval: 10s
+      start_period: 30s
+      start_interval: 1s
 
   qeddb:
     image: mariadb:10.11
@@ -32,3 +45,8 @@ services:
     ports:
       # Not 3306 by default to lessen change of conflict
       - "127.0.0.1:${QEDLISTS_TEST_DB_PORT:-3307}:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      start_period: 60s
+      start_interval: 1s

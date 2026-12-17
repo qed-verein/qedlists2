@@ -1,15 +1,8 @@
 //! Put tests ensuring we follow the spec here.
 use super::common::*;
-use std::time::Duration;
 
 fn obfuscated(address: &str) -> String {
     address.replace('@', " [at] ")
-}
-
-/// Recipients of one forward are delivered one after the other, so when one of
-/// them has the mail, another may still be on its way.
-async fn settle() {
-    tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
 #[tokio::test]
@@ -54,7 +47,7 @@ async fn orgas_write_to_teilis_from_the_orgas_list() {
     qedlists.deliver(&teilis, &Incoming::new(&teili, &teilis, &answer));
     let hold = qedlists.list_folder(&teilis, "hold");
     qedlists.wait_for(&[hold], &answer).await.unwrap();
-    assert_no_mail(&mailbox("teili"), &answer);
+    qedlists.assert_no_mail("teili", &answer).await;
 }
 
 #[tokio::test]
@@ -123,8 +116,7 @@ async fn orgas_see_the_sender_and_reply_from_their_list() {
         .wait_for_mail(&mailbox("orga2"), &answer)
         .await
         .unwrap();
-    settle().await;
-    assert_no_mail(&mailbox("orga1"), &answer);
+    qedlists.assert_no_mail("orga1", &answer).await;
 }
 
 #[tokio::test]
@@ -274,9 +266,8 @@ async fn vorstand_replies_from_the_function_address_to_reply_to() {
         .wait_for_mail(&mailbox("v2"), &answer)
         .await
         .unwrap();
-    settle().await;
-    assert_no_mail(&mailbox("ext"), &answer);
-    assert_no_mail(&mailbox("v1"), &answer);
+    qedlists.assert_no_mail("ext", &answer).await;
+    qedlists.assert_no_mail("v1", &answer).await;
 }
 
 #[tokio::test]
@@ -401,7 +392,7 @@ async fn auto_replies_to_an_ident_are_rejected() {
     let rejected = qedlists.list_folder(&t, "rejected");
     qedlists.wait_for(&[rejected], &away).await.unwrap();
     // Rejected without sending anything, so this does not race.
-    assert_no_mail(&mailbox("ext"), &away);
+    qedlists.assert_no_mail("ext", &away).await;
 }
 
 #[tokio::test]
@@ -458,8 +449,8 @@ async fn replies_by_others_are_held() {
         .unwrap();
 
     // Held mails are moved to `hold` after the notice and never sent.
-    assert_no_mail(&mailbox("ext"), &by_stranger);
-    assert_no_mail(&mailbox("ext"), &forged);
+    qedlists.assert_no_mail("ext", &by_stranger).await;
+    qedlists.assert_no_mail("ext", &forged).await;
 }
 
 #[tokio::test]
@@ -562,7 +553,7 @@ async fn moderated_list_holds_what_it_does_not_accept() {
         .unwrap();
 
     for subject in [&forged, &spam, &unknown] {
-        assert_no_mail(&mailbox("alice"), subject);
+        qedlists.assert_no_mail("alice", subject).await;
     }
 }
 
@@ -625,7 +616,7 @@ async fn always_moderated_list_holds_even_allowed_senders() {
         .wait_for_mail(&mailbox("mod"), &alice)
         .await
         .unwrap();
-    assert_no_mail(&mailbox("alice"), &subject);
+    qedlists.assert_no_mail("alice", &subject).await;
 }
 
 #[tokio::test]
@@ -649,7 +640,7 @@ async fn mail_that_already_passed_the_list_is_rejected() {
     let rejected = qedlists.list_folder(&t, "rejected");
     qedlists.wait_for(&[rejected], &subject).await.unwrap();
     // Rejected without sending anything, so this does not race.
-    assert_no_mail(&mailbox("alice"), &subject);
+    qedlists.assert_no_mail("alice", &subject).await;
 }
 
 #[tokio::test]
@@ -689,9 +680,8 @@ async fn reply_goes_to_from_if_reply_to_has_several_addresses() {
         .wait_for_mail(&mailbox("ext"), &answer)
         .await
         .unwrap();
-    settle().await;
-    assert_no_mail(&mailbox("first"), &answer);
-    assert_no_mail(&mailbox("second"), &answer);
+    qedlists.assert_no_mail("first", &answer).await;
+    qedlists.assert_no_mail("second", &answer).await;
 }
 
 #[tokio::test]
@@ -819,7 +809,7 @@ async fn ident_of_another_list_is_rejected_and_reported() {
     qedlists.deliver(&b, &reply);
     let rejected = qedlists.list_folder(&b, "rejected");
     qedlists.wait_for(&[rejected], &answer).await.unwrap();
-    assert_no_mail(&mailbox("ext"), &answer);
+    qedlists.assert_no_mail("ext", &answer).await;
     qedlists
         .wait_for_mail(&mailbox("webmaster"), &t)
         .await

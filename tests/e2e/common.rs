@@ -13,7 +13,50 @@ use std::time::{Duration, Instant};
 
 pub const DOMAIN: &str = "qed-verein.de";
 pub const LIST_DOMAIN: &str = "lists.qed-verein.de";
-const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy)]
+enum EnvVar {
+    DbPort,
+    SmtpPort,
+    QueuePort,
+    TimeoutSecs,
+}
+
+impl EnvVar {
+    fn name(self) -> &'static str {
+        match self {
+            EnvVar::DbPort => "QEDLISTS_TEST_DB_PORT",
+            EnvVar::SmtpPort => "QEDLISTS_TEST_SMTP_PORT",
+            EnvVar::QueuePort => "QEDLISTS_TEST_QUEUE_PORT",
+            EnvVar::TimeoutSecs => "QEDLISTS_TEST_TIMEOUT_SECS",
+        }
+    }
+
+    fn default(self) -> &'static str {
+        match self {
+            EnvVar::DbPort => "3307",
+            EnvVar::SmtpPort => "2525",
+            EnvVar::QueuePort => "2580",
+            EnvVar::TimeoutSecs => "5",
+        }
+    }
+
+    /// The variable's value, or its default if it is not set
+    fn get<T: std::str::FromStr>(self) -> T {
+        let name = self.name();
+        let value = std::env::var(name).unwrap_or_else(|_| self.default().to_string());
+        value.parse().unwrap_or_else(|_| {
+            panic!(
+                "{name}={value:?} is not a valid {}",
+                std::any::type_name::<T>()
+            )
+        })
+    }
+}
+
+fn timeout() -> Duration {
+    Duration::from_secs(EnvVar::TimeoutSecs.get())
+}
 
 /// Should be unique even beyond re-runs, case-insensitive, and not include any
 /// special chars
@@ -32,25 +75,31 @@ pub fn mailbox(local_part: &str) -> PathBuf {
         .join(local_part)
 }
 
-/// Same variables and defaults as `test_setup/docker-compose.yml`, so one
-/// `export` moves both the containers and the tests to another port.
-fn port(variable: &str, default: u16) -> u16 {
-    match std::env::var(variable) {
-        Ok(value) => value
-            .parse()
-            .unwrap_or_else(|_| panic!("{variable}={value:?} is not a port")),
-        Err(_) => default,
-    }
-}
-
 fn database_url() -> String {
-    let port = port("QEDLISTS_TEST_DB_PORT", 3307);
+    let port: u16 = EnvVar::DbPort.get();
     format!("mysql://qedlists:test@127.0.0.1:{port}/qeddb")
 }
 
 fn smtp_url() -> String {
-    let port = port("QEDLISTS_TEST_SMTP_PORT", 2525);
+    let port: u16 = EnvVar::SmtpPort.get();
     format!("smtp://127.0.0.1:{port}")
+}
+
+/// Whether the mail server still has an undelivered mail for `address`.
+/// We only check case-insensitively if the address is somewhere in the
+/// response, to minimize dependence on the exact format.
+async fn queued_for(address: &str) -> bool {
+    use tokio::io::AsyncReadExt;
+
+    let port: u16 = EnvVar::QueuePort.get();
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap_or_else(|e| {
+            panic!("Cannot reach the queue port {port} ({e}), is test_setup running?")
+        });
+    let mut queue = String::new();
+    stream.read_to_string(&mut queue).await.unwrap();
+    queue.to_lowercase().contains(&address.to_lowercase())
 }
 
 pub async fn qeddb() -> MySqlPool {
@@ -196,6 +245,7 @@ impl Incoming {
 /// kept if the test fails, to look at the log.
 pub struct Qedlists {
     child: Child,
+    token: String,
     dir: PathBuf,
     pub maildir: PathBuf,
 }
@@ -231,6 +281,7 @@ impl Qedlists {
             .unwrap();
         Self {
             child,
+            token: token.to_string(),
             dir,
             maildir,
         }
@@ -262,6 +313,7 @@ impl Qedlists {
         needle: &str,
     ) -> Result<String, WaitError> {
         let start = Instant::now();
+        let timeout = timeout();
         loop {
             if let Some(mail) = find(folders, needle) {
                 return Ok(mail);
@@ -272,7 +324,7 @@ impl Qedlists {
                     log: self.log(),
                 });
             }
-            if start.elapsed() > TIMEOUT {
+            if start.elapsed() > timeout {
                 return Err(WaitError::Timeout {
                     needle: needle.into(),
                     folders: folders.to_vec(),
@@ -432,8 +484,39 @@ fn parse(mail: &str) -> mail_parser::Message<'_> {
         .expect("not a mail")
 }
 
-pub fn assert_no_mail(mailbox: &Path, needle: &str) {
-    if let Some(mail) = find(&[mailbox.join("new"), mailbox.join("cur")], needle) {
-        panic!("Unexpected mail in {mailbox:?}:\n{mail}");
+impl Qedlists {
+    /// Asserts that `local_part+<token>` gets no mail containing `needle`.
+    pub async fn assert_no_mail(&mut self, local_part: &str, needle: &str) {
+        let address = format!("{local_part}+{}@", self.token);
+        let start = Instant::now();
+        let timeout = timeout();
+        loop {
+            if !self.unhandled() && !queued_for(&address).await {
+                break;
+            }
+            if let Ok(Some(status)) = self.child.try_wait() {
+                panic!("qedlists2 exited with {status}. Its log:\n{}", self.log());
+            }
+            if start.elapsed() > timeout {
+                panic!(
+                    "Mails are still unhandled or queued for {address}. Log of qedlists2:\n{}",
+                    self.log()
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let mailbox = mailbox(local_part);
+        if let Some(mail) = find(&[mailbox.join("new"), mailbox.join("cur")], needle) {
+            panic!("Unexpected mail in {mailbox:?}:\n{mail}");
+        }
+    }
+
+    /// Whether a mail is waiting in the `new` folder of any list
+    fn unhandled(&self) -> bool {
+        std::fs::read_dir(&self.maildir)
+            .unwrap()
+            .flatten()
+            .filter_map(|list| std::fs::read_dir(list.path().join("new")).ok())
+            .any(|mut new| new.next().is_some())
     }
 }
