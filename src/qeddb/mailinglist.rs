@@ -139,7 +139,7 @@ impl Mailinglist for QEDMailinglist {
             moderators: self.moderators.clone(),
         };
         let (senders, spam, unaccepted) = match self.moderation_state {
-            ModerationState::Never => (Access::Everyone, SpamPolicy::Ignore, Unaccepted::Reject),
+            ModerationState::Never => (Access::Everyone, SpamPolicy::Ignore, hold()),
             ModerationState::UnknownSenders => (
                 Access::Only(self.senders.clone()),
                 SpamPolicy::FilterSpam,
@@ -258,7 +258,7 @@ mod tests {
         let policy = list.policy();
         assert_eq!(policy.senders, Access::Everyone);
         assert_eq!(policy.repliers, Some(Access::Only(list.receivers.clone())));
-        assert_eq!(policy.unaccepted, Unaccepted::Reject);
+        assert_eq!(policy.unaccepted, hold);
         assert_eq!(policy.spam, SpamPolicy::Ignore);
 
         list.moderation_state = ModerationState::UnknownSenders;
