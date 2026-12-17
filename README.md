@@ -4,7 +4,7 @@ Hier entsteht ein neues Setup für die QED-Mailinglisten.
 
 ## Konfiguration
 
-Per Kommandozeile oder `config.toml` (Kommandozeile gewinnt). Eine Vorlage mit allen Optionen ist [`config.example.toml`](config.example.toml):
+Per Kommandozeile oder `config.toml` (Kommandozeile gewinnt, eine andere Datei mit `--config`). Eine fehlerhafte Datei oder unbekannte Optionen sind ein Fehler. Eine Vorlage mit allen Optionen ist [`config.example.toml`](config.example.toml):
 
 | Option             | Default               | Bedeutung                                                                                                                                                 |
 | ------------------ | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |

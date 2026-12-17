@@ -31,15 +31,16 @@ const DEFAULT_SMTP_URL: &str = "smtp://localhost:25";
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
-    /// Path to config file
-    #[arg(short, long, default_value = "config.toml")]
-    config: PathBuf,
+    /// Path to config file (default: config.toml, if it exists)
+    #[arg(short, long)]
+    config: Option<PathBuf>,
 
     #[clap(flatten)]
     settings: Settings,
 }
 
 #[derive(Deserialize, Default, clap::Args, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 struct Settings {
     /// Folder containing the mailboxes of the lists, expected in `<maildir>/<local part>`
     #[arg(long)]
@@ -308,6 +309,25 @@ impl App {
     }
 }
 
+const DEFAULT_CONFIG: &str = "config.toml";
+
+/// The default config file is optional, an explicitly given one is not.
+fn load_settings(path: Option<&Path>) -> Result<Settings> {
+    let (path, required) = match path {
+        Some(path) => (path, true),
+        None => (Path::new(DEFAULT_CONFIG), false),
+    };
+    config::Config::builder()
+        .add_source(
+            config::File::from(path)
+                .format(config::FileFormat::Toml)
+                .required(required),
+        )
+        .build()
+        .and_then(|c| c.try_deserialize())
+        .wrap_err_with(|| format!("Invalid config file {path:?}"))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     color_eyre::install()?;
@@ -318,12 +338,7 @@ async fn main() -> Result<()> {
     subscriber.init();
 
     let cli = Cli::parse();
-    let file_settings: Settings = config::Config::builder()
-        .add_source(config::File::from(cli.config).required(false))
-        .build()
-        .and_then(|c| c.try_deserialize())
-        .unwrap_or_default();
-    let settings = cli.settings.or(file_settings);
+    let settings = cli.settings.or(load_settings(cli.config.as_deref())?);
     let retry = settings.retry_config();
 
     let maildir = settings
@@ -397,5 +412,49 @@ async fn main() -> Result<()> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(content: &str) -> Result<Settings> {
+        let file = std::env::temp_dir().join(format!(
+            "qedlists2-config-{}-{}.toml",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::write(&file, content).unwrap();
+        let result = load_settings(Some(&file));
+        std::fs::remove_file(&file).unwrap();
+        result
+    }
+
+    #[test]
+    fn loads_the_config() {
+        let settings = load("maildir = \"/m\"\nretry_max_age_hours = 1\n").unwrap();
+        assert_eq!(settings.maildir, Some(PathBuf::from("/m")));
+        assert_eq!(settings.retry_max_age_hours, Some(1));
+        assert!(load("").is_ok());
+    }
+
+    #[test]
+    fn invalid_config_is_an_error() {
+        assert!(load("maildir = ").is_err());
+        assert!(load("retry_max_age_hours = \"soon\"").is_err());
+        assert!(load("maildri = \"/m\"").is_err());
+    }
+
+    #[test]
+    fn example_config_is_valid() {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
+        assert!(load_settings(Some(&example)).unwrap().maildir.is_some());
+    }
+
+    #[test]
+    fn only_an_explicit_config_file_is_required() {
+        let missing = std::env::temp_dir().join("qedlists2-config-missing.toml");
+        assert!(load_settings(Some(&missing)).is_err());
     }
 }

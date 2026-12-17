@@ -276,12 +276,14 @@ impl Qedlists {
             create_mailbox(&maildir, list);
         }
         let log = std::fs::File::create(dir.join("log")).unwrap();
+        let config = dir.join("config.toml");
+        std::fs::write(&config, "").unwrap();
         let smtp_url = smtp_url();
         let database_url = database_url();
         let child = Command::new(env!("CARGO_BIN_EXE_qedlists2"))
             // avoid picking up a stray config file
             .arg("--config")
-            .arg("/dev/null")
+            .arg(&config)
             .arg("--maildir")
             .arg(&maildir)
             .arg("--state-db")
