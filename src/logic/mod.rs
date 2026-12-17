@@ -810,6 +810,15 @@ mod tests {
             Forwarder::process(&list, &incoming, None),
             Action::Reject(RejectReason::Loop)
         );
+        // went through another list in between
+        incoming.processed_by = vec![
+            "other@lists.qed-verein.de".into(),
+            "vorstand@qed-verein.de".into(),
+        ];
+        assert_eq!(
+            Forwarder::process(&list, &incoming, None),
+            Action::Reject(RejectReason::Loop)
+        );
     }
 
     fn spam() -> IncomingMail {

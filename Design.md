@@ -188,7 +188,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
   - `Return-Path`: wird bei der finalen Zustellung hinzugefügt und darf nicht mitgeschickt werden.
   - `Delivered-To`, `X-Original-To`: werden von postfix und dovecot beim Zustellen hinzugefügt. Postfix wertet ein vorhandenes `Delivered-To` mit der Adresse eines Empfängers als Schleife und bounct die Mail.
   - `DKIM-Signature`, `DomainKey-Signature`: durch unsere Änderungen kaputt (s.o.).
-  - `List-*`, `Precedence`, `X-Auto-Response-Suppress`, `X-Qedlists-List`: werden durch unsere eigenen ersetzt.
+  - `List-*`, `Precedence`, `X-Auto-Response-Suppress`: werden durch unsere eigenen ersetzt. `X-Qedlists-List` bleibt, s.u.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitt 4.4: Absender sollen kein `Return-Path` mitschicken)
   - https://manpages.debian.org/unstable/postfix/local.8.en.html (Schleifenerkennung über `Delivered-To`)
@@ -242,7 +242,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 ### Loop-Erkennung mit `X-Qedlists-List`
 
 - **Code:** `LIST_MARKER_HEADER` (`src/logic/mod.rs:8`), gesetzt in `src/sender/rewrite.rs`
-- **Was/Wieso:** Jede weitergeleitete Mail wird mit der Liste markiert, über die sie ging. Kommt sie zur selben Liste zurück (z.B. wenn eine Liste Mitglied von sich selbst ist), wird sie abgelehnt. Mailman macht das Gleiche mit `X-BeenThere`. Die `Delivered-To`-Prüfung von postfix hilft hier nicht, weil wir diesen Header entfernen.
+- **Was/Wieso:** Jede weitergeleitete Mail wird mit der Liste markiert, über die sie ging. Markierungen früherer Listen bleiben erhalten. Kommt sie zu einer Liste zurück, über die sie schon ging (z.B. wenn eine Liste Mitglied von sich selbst ist, oder A → B → A), wird sie abgelehnt. Mailman macht das Gleiche mit `X-BeenThere`. Die `Delivered-To`-Prüfung von postfix hilft hier nicht, weil wir diesen Header entfernen. Eine gefälschte Markierung kann nur dazu führen, dass die eigene Mail abgelehnt wird.
 - **Quellen:**
   - https://www.python.org/pipermail/mailman-users/2016-July/081018.html (`X-BeenThere`)
   - https://cr.yp.to/proto/mailloops.txt

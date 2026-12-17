@@ -36,7 +36,6 @@ fn is_dropped(name: &str) -> bool {
             | "precedence"
             | "x-auto-response-suppress"
     ) || name.starts_with("list-")
-        || name == LIST_MARKER_HEADER.to_ascii_lowercase()
 }
 
 pub fn to_address(address: &MailAddress) -> Result<Address, RewriteError> {
@@ -312,6 +311,25 @@ Hallo\nWelt\n.\n";
         let from = message.headers().from().unwrap().first().unwrap();
         assert_eq!(from.name(), Some(name));
         assert_eq!(message.headers().from().unwrap().mailboxes().count(), 1);
+    }
+
+    #[test]
+    fn keeps_the_markers_of_earlier_lists() {
+        let mail = [b"X-Qedlists-List: other@lists.qed-verein.de\n", MAIL].concat();
+        let out = rewrite(&mail, &list(), &forward()).unwrap();
+        let message = MessageParser::new().parse(&out).unwrap();
+        let markers: Vec<_> = message
+            .headers()
+            .all(LIST_MARKER_HEADER)
+            .map(|h| String::from_utf8_lossy(h.raw_value()).trim().to_string())
+            .collect();
+        assert_eq!(
+            markers,
+            [
+                "other@lists.qed-verein.de",
+                "wuerzburg27@lists.qed-verein.de"
+            ]
+        );
     }
 
     #[test]
