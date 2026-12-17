@@ -1,6 +1,8 @@
 services:
   dovecot:
     image: dovecot/dovecot:2.4.5
+    # Otherwise, switching to MAIL_UID might not work
+    user: root
     environment:
       MAIL_UID: ${MAIL_UID:-1000}
       MAIL_GID: ${MAIL_GID:-1000}
