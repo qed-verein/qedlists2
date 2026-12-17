@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [trunk]
+  pull_request:
+  workflow_dispatch:
+
+# We only need to read the repo
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Use the prepared query metadata in .sqlx instead of a live database
+  SQLX_OFFLINE: "true"
+
+# Actions are pinned to commit SHAs; Dependabot keeps them up to date.
+jobs:
+  fmt:
+    name: Formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      # --all-targets skips e2e, since it has `test = false`, and adding
+      # `--test e2e` to the same call is silently ignored
+      - run: cargo clippy --test e2e --locked -- -D warnings
+
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked
+
+  e2e:
+    name: End-to-end tests
+    runs-on: ubuntu-latest
+    env:
+      QEDLISTS_TEST_TIMEOUT_SECS: "30"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Start test setup
+        working-directory: test_setup
+        run: MAIL_UID=$(id -u) MAIL_GID=$(id -g) docker compose up -d --build --wait
+      # our tests are independent and IO-bound, so running many threads is unproblematic and helpful
+      - run: cargo test --locked --test e2e -- --test-threads=20
+      - name: Show container logs
+        if: failure()
+        working-directory: test_setup
+        run: docker compose logs
+      # Our file names may include invalid characters for the upload action
+      - name: Pack test folders
+        if: failure()
+        run: |
+          shopt -s nullglob
+          dirs=(/tmp/qedlists2-*/)
+          if (( ${#dirs[@]} )); then
+            tar -czf "$RUNNER_TEMP/e2e-test-folders.tar.gz" -C /tmp "${dirs[@]#/tmp/}"
+          fi
+      - name: Upload test folders
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-test-folders
+          path: ${{ runner.temp }}/e2e-test-folders.tar.gz
+          if-no-files-found: ignore

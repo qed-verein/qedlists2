@@ -18,6 +18,8 @@ echo "Im Folgenden lässt sich eine E-Mail schreiben:
  2. [Optional] Zeile freilassen und dann den body eingeben
  3. Die Eingabe wird durch Ctrl+D beendet
 Falls nicht gesetzt werden jeweils diese default Header vorangesetzt.
+Der Envelope-Sender (Return-Path) lässt sich über die Umgebungsvariable ENVELOPE_FROM setzen,
+sonst benutzt postfix den ausführenden Nutzer (root@postfix.test).
 
 "
 
@@ -42,4 +44,4 @@ done <<<"$input"
     fi
   done
   echo "$input"
-} | docker compose exec -T postfix sendmail -t
+} | docker compose exec -T postfix sendmail -t ${ENVELOPE_FROM:+-f "$ENVELOPE_FROM"}

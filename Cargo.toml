@@ -4,3 +4,27 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+color-eyre = "0.6.5"
+config = "0.15.27"
+eyre = "0.6.14"
+inotify = { version = "0.11.5", features = ["stream"] }
+lettre = { version = "0.11.25", features = [
+  "tokio1-native-tls",
+  "sendmail-transport",
+  "tracing",
+] }
+mail-parser = "1.0.4"
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "mysql", "sqlite"] }
+tokio = { version = "1.54.1", features = ["full"] }
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"
+rand = "0.10.4"
+
+[[test]]
+# These need a running test_setup, so don't turn them on by default
+name = "e2e"
+path = "tests/e2e/main.rs"
+test = false

@@ -1,0 +1,31 @@
+pub mod address;
+pub mod mock;
+pub mod policy;
+pub mod spam;
+
+pub use address::{InvalidAddress, MailAddress};
+pub use policy::{Access, Policy, Unaccepted};
+pub use spam::{AuthResult, CheckResults, SpamPolicy, SpamResult};
+
+/// Everything the forwarding logic needs to know about a mailinglist.
+pub trait Mailinglist {
+    /// The address mails to this list are sent to.
+    fn address(&self) -> MailAddress;
+    /// The address people know the list by, shown as `To` of forwarded mails.
+    fn public_address(&self) -> MailAddress {
+        self.address()
+    }
+    /// Who may send and reply, and what happens to mails that are not accepted.
+    fn policy(&self) -> Policy;
+    /// The receivers if a mail comes for this list.
+    fn receivers(&self) -> Vec<MailAddress>;
+    /// Display name when forwarding, `name` identifies the original sender.
+    fn displayname(&self, name: &str) -> String;
+    /// Display name when the list itself replies (only relevant if the list
+    /// supports replies, see [`Policy::repliers`]).
+    fn reply_displayname(&self) -> String;
+    /// Address used in the `From` header.
+    fn address_from(&self) -> MailAddress;
+    /// Whether the original sender is set as `Reply-To`.
+    fn reply_to_original(&self) -> bool;
+}
