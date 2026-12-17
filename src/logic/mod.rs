@@ -104,7 +104,7 @@ pub enum NotAccepted {
 
 #[derive(Debug, PartialEq, Eq, Clone, thiserror::Error)]
 pub enum ProcessingError {
-    #[error("Missing from header")]
+    #[error("Missing or invalid From header")]
     MissingFrom,
     #[error("Multiple from header entries")]
     MultipleFrom,
@@ -175,15 +175,16 @@ impl IncomingMail {
     /// topmost `Return-Path` and `Delivered-To` are the ones dovecot added.
     pub fn parse(message: &Message) -> Result<Self, ProcessingError> {
         let headers = message.headers();
+        // Counted before parsing, so an invalid second author is not ignored.
         let mut from_iter = headers
             .from()
             .ok_or(ProcessingError::MissingFrom)?
-            .mailboxes()
-            .filter_map(to_mail_address);
+            .mailboxes();
         let from = from_iter.next().ok_or(ProcessingError::MissingFrom)?;
         if from_iter.next().is_some() {
             return Err(ProcessingError::MultipleFrom);
         }
+        let from = to_mail_address(from).ok_or(ProcessingError::MissingFrom)?;
 
         let reply_to = headers
             .reply_to()
