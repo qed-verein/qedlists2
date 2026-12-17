@@ -148,20 +148,23 @@ async fn process_mail(
             {
                 error!("Could not remove unused ident {ident}: {e}");
             }
-            match sent {
-                Ok(skipped) if skipped.is_empty() => {}
-                Ok(skipped) => {
-                    let notification = Notification::SkippedRecipients {
-                        mail: path.to_path_buf(),
-                        recipients: skipped,
-                    };
-                    notify_or_log(notifier, notification).await;
-                }
+            let skipped = match sent {
+                Ok(skipped) => skipped,
                 // Trying again does not help, and there is nobody to miss it.
-                Err(SendError::NoRecipients) => warn!("Nobody to forward {path:?} to"),
+                Err(SendError::NoRecipients) => {
+                    warn!("Nobody to forward {path:?} to");
+                    vec![]
+                }
                 Err(e) => return Err(e.into()),
+            };
+            let target = scanner::move_to(path, MailFolder::Cur).await?;
+            if !skipped.is_empty() {
+                let notification = Notification::SkippedRecipients {
+                    mail: target,
+                    recipients: skipped,
+                };
+                notify_or_log(notifier, notification).await;
             }
-            scanner::move_to(path, MailFolder::Cur).await?;
             Ok(Outcome::Forwarded)
         }
         Action::HoldForModeration { moderators, reason } => {
@@ -513,7 +516,7 @@ mod tests {
         assert_eq!(
             s.notifier.sent(),
             [Notification::SkippedRecipients {
-                mail: path,
+                mail: s.mailbox.join(MailFolder::Cur).join("1:2,"),
                 recipients: vec![MailAddress::new("not valid@qed-verein.de").unwrap()],
             }]
         );
