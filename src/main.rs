@@ -1,30 +1,23 @@
 use clap::Parser;
 use eyre::{Result, WrapErr};
-use qedlists2::handler::{give_up, handle_mail};
-use qedlists2::idents::IdentStore;
-use qedlists2::interface::{MailAddress, Mailinglist};
-use qedlists2::notify::{MailNotifier, Notification, Notifier, ReportedAddresses};
-use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains, UnsendableAddress};
+use qedlists2::app::App;
+use qedlists2::interface::MailAddress;
+use qedlists2::notify::MailNotifier;
+use qedlists2::qeddb::QedListSource;
+use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains};
 use qedlists2::qeddb::notification::QedNotificationTexts;
-use qedlists2::qeddb::query_mailinglist;
-use qedlists2::retry::{self, Retries, RetryConfig};
-use qedlists2::scanner;
-use qedlists2::scanner::MailFolder;
+use qedlists2::retry::RetryConfig;
 use qedlists2::sender::{Sender, TransportConfig};
-use qedlists2::state;
-use qedlists2::watcher::{MailFolders, MaildirWatcher, WatchEvent};
+use qedlists2::state::State;
+use qedlists2::watcher::MaildirWatcher;
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc::channel;
-use tracing::{Level, error, info, warn};
+use tracing::Level;
 use tracing_subscriber::FmtSubscriber;
 use tracing_subscriber::util::SubscriberInitExt;
-
-/// How often all mailboxes are scanned, even without being notified. This
-/// also retries mails that could not be sent.
-const RESCAN_INTERVAL: Duration = Duration::from_secs(60);
 
 const DEFAULT_SMTP_URL: &str = "smtp://localhost:25";
 
@@ -142,168 +135,6 @@ impl TransportKind {
     }
 }
 
-struct ListMailbox {
-    name: String,
-    /// The `new` folder of the mailbox of the list.
-    new: PathBuf,
-}
-
-/// All mailboxes we handle. Mailboxes are added while running, as soon as
-/// their folder shows up in the maildir.
-struct App {
-    pool: sqlx::MySqlPool,
-    domains: Domains,
-    maildir: PathBuf,
-    store: IdentStore,
-    sender: Sender,
-    retries: Retries,
-    reported: ReportedAddresses,
-    folders: MailFolders,
-    mailboxes: Vec<ListMailbox>,
-    known: HashMap<String, usize>,
-    /// Mailbox folders that are not (yet) a working mailinglist.
-    pending: HashSet<String>,
-}
-
-impl App {
-    /// Starts handling the mailbox folder `name`, if it belongs to a mailinglist.
-    async fn register(&mut self, name: &str) {
-        if self.known.contains_key(name) {
-            return;
-        }
-        let first_try = self.pending.insert(name.to_string());
-        let list = match query_mailinglist(&self.pool, name, &self.domains).await {
-            Ok(list) => list,
-            Err(e) if first_try => {
-                warn!("Ignoring mailbox {name} for now: {e}");
-                return;
-            }
-            Err(_) => return,
-        };
-        let new = self
-            .maildir
-            .join(list.address().local_part())
-            .join(MailFolder::New);
-        let id = self.mailboxes.len();
-        if let Err(e) = self.folders.watch(&new, id) {
-            error!("Could not watch {new:?}, it is only scanned every minute: {e}");
-        }
-        self.pending.remove(name);
-        self.known.insert(name.to_string(), id);
-        self.mailboxes.push(ListMailbox {
-            name: name.into(),
-            new,
-        });
-        info!("Handling mailinglist {name}");
-        self.scan(id).await;
-    }
-
-    async fn scan(&self, id: usize) {
-        let mailbox = &self.mailboxes[id];
-        let paths = match scanner::scan(&mailbox.new).await {
-            Ok(paths) => paths,
-            Err(e) => {
-                error!("Could not scan {:?}: {e}", mailbox.new);
-                return;
-            }
-        };
-        let now = SystemTime::now();
-        // Without the retry state, trying everything again could hammer a
-        // server that is down, so the mails rather wait.
-        let paths = match self.retries.due(&mailbox.new, paths, now).await {
-            Ok(paths) => paths,
-            Err(e) => {
-                error!("Could not read retries for {:?}: {e}", mailbox.new);
-                return;
-            }
-        };
-        if paths.is_empty() {
-            return;
-        }
-        let list = match query_mailinglist(&self.pool, &mailbox.name, &self.domains).await {
-            Ok(list) => list,
-            Err(e) => {
-                error!("Couldn't query mailbox {} from database: {e}", mailbox.name);
-                return;
-            }
-        };
-        let notifier = MailNotifier::new(&self.sender, QedNotificationTexts);
-        for invalid in &list.invalid_addresses {
-            self.report_invalid(&notifier, &mailbox.name, invalid).await;
-        }
-        for path in paths {
-            match handle_mail(&list, &self.store, &self.sender, &notifier, &path).await {
-                Ok(outcome) => {
-                    self.forget_retry(&path).await;
-                    info!("Handled {path:?}: {outcome:?}");
-                }
-                Err(e) => {
-                    let received = tokio::fs::metadata(&path)
-                        .await
-                        .map(|metadata| retry::arrival(&metadata));
-                    if received.is_ok_and(|received| self.retries.is_expired(received, now)) {
-                        match give_up(&path, &e, &notifier).await {
-                            Ok(_) => self.forget_retry(&path).await,
-                            Err(io) => error!("Could not move {path:?} to failed: {io}"),
-                        }
-                    } else {
-                        match self.retries.failed(&mailbox.new, &path, now).await {
-                            Ok(delay) => {
-                                error!("Could not handle {path:?}, will retry in {delay:?}: {e}")
-                            }
-                            Err(db) => error!(
-                                "Could not handle {path:?}: {e}. Could not store the retry \
-                                 either, so it is tried again with the next scan: {db}"
-                            ),
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// A stale entry does no harm: it is removed once the mail is gone.
-    async fn forget_retry(&self, path: &Path) {
-        if let Err(e) = self.retries.forget(path).await {
-            error!("Could not forget the retries of {path:?}: {e}");
-        }
-    }
-
-    async fn report_invalid(
-        &self,
-        notifier: &impl Notifier,
-        list: &str,
-        invalid: &UnsendableAddress,
-    ) {
-        match self.reported.is_reported(&invalid.address).await {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(e) => {
-                error!("Could not look up reported addresses: {e}");
-                return;
-            }
-        }
-        warn!(
-            "Leaving out invalid address {:?} of {list}: {}",
-            invalid.address, invalid.reason
-        );
-        let notification = Notification::InvalidAddress {
-            list: list.to_string(),
-            address: invalid.address.clone(),
-            reason: invalid.reason.clone(),
-        };
-        // Only marked once sent, so a failed notification is tried again with
-        // the next mail of the list.
-        if let Err(e) = notifier.notify(&notification).await {
-            error!("Could not send notification ({e}): {notification:?}");
-            return;
-        }
-        if let Err(e) = self.reported.mark_reported(&invalid.address, list).await {
-            error!("Could not remember reporting {:?}: {e}", invalid.address);
-        }
-    }
-}
-
 const DEFAULT_CONFIG: &str = "config.toml";
 
 /// The default config file is optional, an explicitly given one is not.
@@ -361,54 +192,22 @@ async fn main() -> Result<()> {
     let pool = sqlx::MySqlPool::connect(&database_url)
         .await
         .wrap_err("Could not connect to the qeddb")?;
-    let state = state::open(settings.state_db.unwrap_or("state.sqlite".into()))
+    let state = State::open(settings.state_db.unwrap_or("state.sqlite".into()), retry)
         .await
         .wrap_err("Could not open the state database")?;
-    let store = IdentStore::with_pool(state.clone()).await?;
-    let retries = Retries::open(state.clone(), retry)
-        .await
-        .wrap_err("Could not open the retries")?;
-    let reported = ReportedAddresses::open(state)
-        .await
-        .wrap_err("Could not open the reported addresses")?;
-    let sender = Sender::new(owner, transport).wrap_err("Invalid smtp_url")?;
+    let sender = Arc::new(Sender::new(owner, transport).wrap_err("Invalid smtp_url")?);
+    let notifier = MailNotifier::new(sender.clone(), QedNotificationTexts);
 
-    let (event_sender, mut events) = channel(64);
+    let (event_sender, events) = channel(64);
     let (watcher, folders) = MaildirWatcher::new(maildir.clone(), event_sender)
         .wrap_err_with(|| format!("Could not watch {maildir:?}"))?;
     tokio::spawn(watcher.run());
 
-    let mut app = App {
-        pool,
-        domains,
-        maildir,
-        store,
-        sender,
-        retries,
-        reported,
-        folders,
-        mailboxes: vec![],
-        known: HashMap::new(),
-        pending: HashSet::new(),
-    };
-
-    let mut rescan = tokio::time::interval(RESCAN_INTERVAL);
-    loop {
-        tokio::select! {
-            Some(event) = events.recv() => match event {
-                WatchEvent::MailboxFound(name) => app.register(&name).await,
-                WatchEvent::MailArrived(id) => app.scan(id).await,
-            },
-            _ = rescan.tick() => {
-                for name in app.pending.clone() {
-                    app.register(&name).await;
-                }
-                for id in 0..app.mailboxes.len() {
-                    app.scan(id).await;
-                }
-            }
-        }
-    }
+    let source = QedListSource { pool, domains };
+    App::new(source, maildir, folders, sender, notifier, state)
+        .run(events)
+        .await;
+    Ok(())
 }
 
 #[cfg(test)]

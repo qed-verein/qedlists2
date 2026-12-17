@@ -25,12 +25,12 @@ pub struct IdentStore {
 
 impl IdentStore {
     /// Opens (and creates, if necessary) the sqlite database at `file`.
-    pub async fn open(file: impl AsRef<Path>) -> Result<Self, IdentStoreError> {
+    pub async fn open(file: impl AsRef<Path>) -> Result<Self, sqlx::Error> {
         Self::with_pool(state::open(file).await?).await
     }
 
     /// Uses an existing pool and makes sure the tables exist.
-    pub async fn with_pool(pool: SqlitePool) -> Result<Self, IdentStoreError> {
+    pub async fn with_pool(pool: SqlitePool) -> Result<Self, sqlx::Error> {
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS originals (
                 ident TEXT NOT NULL PRIMARY KEY,

@@ -1,10 +1,12 @@
 pub mod address;
 pub mod mock;
 pub mod policy;
+pub mod source;
 pub mod spam;
 
 pub use address::{InvalidAddress, MailAddress};
 pub use policy::{Access, Policy, Unaccepted};
+pub use source::{ListSource, LoadedList, Lookup, UnsendableAddress};
 pub use spam::{AuthResult, CheckResults, SpamPolicy, SpamResult};
 
 /// Everything the forwarding logic needs to know about a mailinglist.

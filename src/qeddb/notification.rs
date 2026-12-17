@@ -10,6 +10,7 @@ impl NotificationTexts for QedNotificationTexts {
             Notification::InvalidAddress { .. } => "Ungültige Adresse in einer Mailingliste",
             Notification::SkippedRecipients { .. } => "Mail nicht an alle Empfänger:innen gesendet",
             Notification::GaveUp { .. } => "Mail konnte nicht verarbeitet werden",
+            Notification::InvalidList { .. } => "Mailingliste kann nicht geladen werden",
         };
         format!("{PREFIX} {tail}")
     }
@@ -33,6 +34,11 @@ impl NotificationTexts for QedNotificationTexts {
             Notification::GaveUp { mail, reason } => format!(
                 "Die Mail {mail:?} konnte nicht verarbeitet werden und wurde nach failed/ verschoben: {reason}\n\n\
                  Sobald das Problem behoben ist, kann sie für einen neuen Versuch zurück nach new/ verschoben werden."
+            ),
+            Notification::InvalidList { mailbox, reason } => format!(
+                "Die Mailingliste {mailbox} kann nicht geladen werden: {reason}
+
+                 Bis sie in der QED-DB korrigiert ist, werden ihre Mails nicht verarbeitet."
             ),
         }
     }

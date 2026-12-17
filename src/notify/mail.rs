@@ -1,23 +1,24 @@
 use super::{Notification, Notifier};
 use crate::sender::{SendError, Sender};
+use std::sync::Arc;
 
 pub trait NotificationTexts {
     fn subject(&self, notification: &Notification) -> String;
     fn body(&self, notification: &Notification) -> String;
 }
 
-pub struct MailNotifier<'a, T> {
-    sender: &'a Sender,
+pub struct MailNotifier<T> {
+    sender: Arc<Sender>,
     texts: T,
 }
 
-impl<'a, T: NotificationTexts> MailNotifier<'a, T> {
-    pub fn new(sender: &'a Sender, texts: T) -> Self {
+impl<T: NotificationTexts> MailNotifier<T> {
+    pub fn new(sender: Arc<Sender>, texts: T) -> Self {
         Self { sender, texts }
     }
 }
 
-impl<T: NotificationTexts + Sync> Notifier for MailNotifier<'_, T> {
+impl<T: NotificationTexts + Sync> Notifier for MailNotifier<T> {
     type Error = SendError;
 
     async fn notify(&self, notification: &Notification) -> Result<(), SendError> {

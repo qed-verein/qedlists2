@@ -30,3 +30,16 @@ async fn invalid_address_is_left_out_and_reported() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn invalid_list_is_reported() {
+    let t = token();
+    let list = format!("{t}-participants");
+    let db = qeddb().await;
+    create_list(&db, &list, "participants", "never", &[]).await;
+    let mut qedlists = Qedlists::start(&t, &[&list]);
+    qedlists
+        .wait_for_mail(&qed_mailbox("webmaster"), &list)
+        .await
+        .unwrap();
+}

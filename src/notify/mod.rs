@@ -27,6 +27,8 @@ pub enum Notification {
     },
     /// A mail moved to `failed`.
     GaveUp { mail: PathBuf, reason: String },
+    /// A list exists, but cannot be handled until someone fixes it.
+    InvalidList { mailbox: String, reason: String },
 }
 
 pub trait Notifier {

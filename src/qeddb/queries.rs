@@ -1,19 +1,46 @@
+use super::error::Error;
 use super::mailinglist::*;
-use crate::interface::MailAddress;
+use crate::interface::{ListSource, LoadedList, Lookup, MailAddress, UnsendableAddress};
 use crate::sender::check_sendable;
 use sqlx::MySqlPool;
 
-pub async fn query_mailinglist(
+pub struct QedListSource {
+    pub pool: MySqlPool,
+    pub domains: Domains,
+}
+
+impl ListSource for QedListSource {
+    type List = QEDMailinglist;
+    type Error = sqlx::Error;
+
+    async fn lookup(&self, mailbox: &str) -> Result<Lookup<QEDMailinglist>, sqlx::Error> {
+        match query_mailinglist(&self.pool, mailbox, &self.domains).await {
+            Ok(Some(loaded)) => Ok(Lookup::Found(loaded)),
+            Ok(None) => Ok(Lookup::Missing),
+            // e.g. an unknown kind
+            Err(Error::SqlError(e @ sqlx::Error::ColumnDecode { .. })) => {
+                Ok(Lookup::Invalid(e.to_string()))
+            }
+            Err(Error::SqlError(e)) => Err(e),
+            Err(e) => Ok(Lookup::Invalid(e.to_string())),
+        }
+    }
+}
+
+async fn query_mailinglist(
     pool: &MySqlPool,
     name: &str,
     domains: &Domains,
-) -> Result<QEDMailinglist, super::error::Error> {
+) -> Result<Option<LoadedList<QEDMailinglist>>, Error> {
     let result = sqlx::query!(
         r#"SELECT id, kind AS "kind: Kind", moderation_state AS "moderation_state: ModerationState", title, sender_display_name FROM mailinglists WHERE title = ?"#,
         &name
     )
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await?;
+    let Some(result) = result else {
+        return Ok(None);
+    };
 
     let kind = result.kind;
 
@@ -27,7 +54,7 @@ pub async fn query_mailinglist(
     let senders = check(query_senders(pool, result.id).await?);
     let moderators = check(query_moderators(pool, result.id).await?);
 
-    Ok(QEDMailinglist {
+    let list = QEDMailinglist {
         id: result.id,
         kind,
         moderation_state: result.moderation_state,
@@ -37,8 +64,11 @@ pub async fn query_mailinglist(
         address,
         from_address,
         display_name: displayname,
+    };
+    Ok(Some(LoadedList {
+        list,
         invalid_addresses,
-    })
+    }))
 }
 
 /// Invalid addresses are left out instead of failing the whole list, and
