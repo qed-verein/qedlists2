@@ -26,7 +26,7 @@ async fn invalid_address_is_left_out_and_reported() {
         .await
         .unwrap();
     qedlists
-        .wait_for_mail(&mailbox("webmaster"), &broken)
+        .wait_for_mail(&qed_mailbox("webmaster"), &broken)
         .await
         .unwrap();
 }

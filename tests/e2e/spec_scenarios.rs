@@ -735,7 +735,7 @@ async fn ident_on_a_list_without_replies_is_rejected_and_reported() {
     let rejected = qedlists.list_folder(&t, "rejected");
     qedlists.wait_for(&[rejected], &subject).await.unwrap();
     qedlists
-        .wait_for_mail(&mailbox("webmaster"), &t)
+        .wait_for_mail(&qed_mailbox("webmaster"), &t)
         .await
         .unwrap();
 }
@@ -764,7 +764,7 @@ async fn unknown_ident_is_rejected_and_reported() {
     let rejected = qedlists.list_folder(&t, "rejected");
     qedlists.wait_for(&[rejected], &subject).await.unwrap();
     qedlists
-        .wait_for_mail(&mailbox("webmaster"), &t)
+        .wait_for_mail(&qed_mailbox("webmaster"), &t)
         .await
         .unwrap();
 }
@@ -811,7 +811,7 @@ async fn ident_of_another_list_is_rejected_and_reported() {
     qedlists.wait_for(&[rejected], &answer).await.unwrap();
     qedlists.assert_no_mail("ext", &answer).await;
     qedlists
-        .wait_for_mail(&mailbox("webmaster"), &t)
+        .wait_for_mail(&qed_mailbox("webmaster"), &t)
         .await
         .unwrap();
 }

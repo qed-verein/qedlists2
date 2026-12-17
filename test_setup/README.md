@@ -13,7 +13,7 @@ starten. Dann ist verfügbar:
 - SMTP (postfix, keine Authorisierung): `127.0.0.1:2525` (`QEDLISTS_TEST_SMTP_PORT`)
   - nimmt Mail für jede Domain an,
   - handlet + subaddressing
-  - schreibt nicht-qed-Adressen auf `catchall.local` Domain um,
+  - gibt jeder Adresse ein eigenes Postfach (siehe unten),
   - gibt alles für lokale Verteilung an dovecot weiter.
 - Mail-Queue (postfix): `127.0.0.1:2580` (`QEDLISTS_TEST_QUEUE_PORT`)
   - schickt bei jeder Verbindung die aktuelle Queue (`postqueue -j`) und schließt sie dann.
@@ -27,12 +27,13 @@ starten. Dann ist verfügbar:
   - und ein paar Listen zum Ausprobieren (`qeddb/02-fixtures.sql`),
   - liegt im RAM: Nach jedem Neustart des Containers sind nur noch die Fixtures da.
 
-Mapping von Empfänger-Domains:
+Jede Adresse bekommt ihr eigenes Postfach, egal welche Domain:
 
-| Emfpänger                                            | Maildir                         | IMAP Nutzer               |
-| ---------------------------------------------------- | ------------------------------- | ------------------------- |
-| `foo[+ext]@qed-verein.de`, `...@lists.qed-verein.de` | `mail/qed-verein.de/foo/`       | `foo@qed-verein.de`       |
-| alles andere                                         | `mail/catchall.local/catchall/` | `catchall@catchall.local` |
+| Empfänger              | Maildir                | IMAP Nutzer      |
+| ---------------------- | ---------------------- | ---------------- |
+| `foo[+ext]@domain.tld` | `mail/domain.tld/foo/` | `foo@domain.tld` |
+
+Die Tests benutzen für private Adressen `example.org` und nur für QED-Adressen wie `webmaster@qed-verein.de` die QED-Domain `qed-verein.de`.
 
 ## Maildir
 

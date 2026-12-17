@@ -8,17 +8,17 @@ inet_interfaces = all
 inet_protocols = ipv4
 mynetworks = 0.0.0.0/0
 smtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination
-# This will allow sending to non-existing @*qed-verein.de addresses. We want this
+# This will allow sending to non-existing addresses. We want this
 # since lettre doesn't inform us that well about these problems and this way we
-# get the bounces. No efffect on external domains.
+# get the bounces.
 smtpd_reject_unlisted_recipient = no
 maillog_file = /dev/stdout
 
 # Send user+detail@ to the user@ mailbox
 recipient_delimiter = +
-# Treat every domain as a virtual mailbox domain and hand mail to dovecot's LMTP.
+# Treat every domain as a virtual mailbox domain and hand mail to dovecot's LMTP,
+# which stores it in mail/<domain>/<local part>/.
 virtual_mailbox_domains = pcre:/etc/postfix/any_domain.pcre
-virtual_alias_maps = pcre:/etc/postfix/virtual_alias.pcre
 virtual_alias_domains =
 virtual_transport = lmtp:inet:dovecot:24
 lmtp_destination_recipient_limit = 1

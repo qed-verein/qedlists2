@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 
 pub const DOMAIN: &str = "qed-verein.de";
 pub const LIST_DOMAIN: &str = "lists.qed-verein.de";
+/// For private addresses. Reserved for examples, and mail never leaves the
+/// test setup anyway.
+pub const PRIVATE_DOMAIN: &str = "example.org";
 
 #[derive(Debug, Clone, Copy)]
 enum EnvVar {
@@ -64,14 +67,26 @@ pub fn token() -> String {
     format!("e2e{:016x}", rand::random::<u64>())
 }
 
+/// A person's private address. Like in reality, it is not on a QED domain.
 pub fn address(local_part: &str, token: &str) -> String {
-    format!("{local_part}+{token}@{DOMAIN}")
+    format!("{local_part}+{token}@{PRIVATE_DOMAIN}")
 }
 
+/// The mailbox of [`address`]
 pub fn mailbox(local_part: &str) -> PathBuf {
+    maildir(PRIVATE_DOMAIN, local_part)
+}
+
+/// The mailbox of a QED address, like `webmaster@qed-verein.de`
+pub fn qed_mailbox(local_part: &str) -> PathBuf {
+    maildir(DOMAIN, local_part)
+}
+
+/// Where dovecot stores mail for `local_part[+ext]@domain`
+fn maildir(domain: &str, local_part: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("test_setup/mail")
-        .join(DOMAIN)
+        .join(domain)
         .join(local_part)
 }
 
@@ -485,9 +500,9 @@ fn parse(mail: &str) -> mail_parser::Message<'_> {
 }
 
 impl Qedlists {
-    /// Asserts that `local_part+<token>` gets no mail containing `needle`.
+    /// Asserts that [`address`]`(local_part, token)` gets no mail containing `needle`.
     pub async fn assert_no_mail(&mut self, local_part: &str, needle: &str) {
-        let address = format!("{local_part}+{}@", self.token);
+        let address = address(local_part, &self.token);
         let start = Instant::now();
         let timeout = timeout();
         loop {
