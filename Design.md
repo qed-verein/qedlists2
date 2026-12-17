@@ -189,8 +189,11 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
   - `Delivered-To`, `X-Original-To`: werden von postfix und dovecot beim Zustellen hinzugefügt. Postfix wertet ein vorhandenes `Delivered-To` mit der Adresse eines Empfängers als Schleife und bounct die Mail.
   - `DKIM-Signature`, `DomainKey-Signature`: durch unsere Änderungen kaputt (s.o.).
   - `List-*`, `Precedence`, `X-Auto-Response-Suppress`: werden durch unsere eigenen ersetzt. `X-Qedlists-List` bleibt, s.u.
+  - `Authentication-Results`, `ARC-*`, `X-Spam`, `X-Spam-*`, `X-Rspamd-*`: Ergebnisse der Prüfungen des Originals. Landet die Weiterleitung bei einer anderen unserer Listen, soll diese nicht die alten Ergebnisse lesen (z.B. ein `dmarc=pass`, das zum originalen `From` gehörte). ARC ist durch unsere Änderungen ohnehin kaputt.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitt 4.4: Absender sollen kein `Return-Path` mitschicken)
+  - https://www.rfc-editor.org/rfc/rfc8601 (`Authentication-Results`)
+  - https://www.rfc-editor.org/rfc/rfc8617 (ARC)
   - https://manpages.debian.org/unstable/postfix/local.8.en.html (Schleifenerkennung über `Delivered-To`)
   - https://www.rfc-editor.org/rfc/rfc9228
 

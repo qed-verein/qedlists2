@@ -36,6 +36,17 @@ fn is_dropped(name: &str) -> bool {
             | "precedence"
             | "x-auto-response-suppress"
     ) || name.starts_with("list-")
+        || is_check_result(name)
+}
+
+/// Results of the checks on the original. Another of our lists must not read
+/// them as its own, and ARC is broken by our changes anyway.
+fn is_check_result(name: &str) -> bool {
+    name == "authentication-results"
+        || name == "x-spam"
+        || ["arc-", "x-spam-", "x-rspamd-"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 pub fn to_address(address: &MailAddress) -> Result<Address, RewriteError> {
@@ -311,6 +322,31 @@ Hallo\nWelt\n.\n";
         let from = message.headers().from().unwrap().first().unwrap();
         assert_eq!(from.name(), Some(name));
         assert_eq!(message.headers().from().unwrap().mailboxes().count(), 1);
+    }
+
+    #[test]
+    fn drops_the_check_results_of_the_original() {
+        let checks = b"Authentication-Results: mx; dmarc=pass header.from=example.org\n\
+ARC-Seal: i=1; a=rsa-sha256; b=abc\n\
+X-Spam: Yes\n\
+X-Spam-Status: Yes, score=10\n\
+X-Rspamd-Action: add header\n\
+X-Spamd-Bar: +++\n";
+        let mail = [&checks[..], MAIL].concat();
+        let out = rewrite(&mail, &list(), &forward()).unwrap();
+        let message = MessageParser::new().parse(&out).unwrap();
+        let headers = message.headers();
+        for name in [
+            "Authentication-Results",
+            "ARC-Seal",
+            "X-Spam",
+            "X-Spam-Status",
+            "X-Rspamd-Action",
+        ] {
+            assert!(headers.get(name).is_none(), "{name} kept");
+        }
+        // only similar names are kept
+        assert!(headers.get("X-Spamd-Bar").is_some());
     }
 
     #[test]
