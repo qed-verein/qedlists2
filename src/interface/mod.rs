@@ -1,4 +1,5 @@
 pub mod address;
+#[cfg(test)]
 pub mod mock;
 pub mod policy;
 pub mod source;

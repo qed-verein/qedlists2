@@ -90,17 +90,20 @@ impl ReportedAddresses {
 }
 
 /// Keeps notifications for tests to look at.
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub struct RecordingNotifier {
     pub sent: std::sync::Mutex<Vec<Notification>>,
 }
 
+#[cfg(test)]
 impl RecordingNotifier {
     pub fn sent(&self) -> Vec<Notification> {
         self.sent.lock().unwrap().clone()
     }
 }
 
+#[cfg(test)]
 impl Notifier for RecordingNotifier {
     type Error = std::convert::Infallible;
 
