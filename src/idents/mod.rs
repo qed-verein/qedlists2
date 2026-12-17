@@ -85,6 +85,22 @@ impl IdentStore {
         Ok(ident)
     }
 
+    pub async fn remove(&self, ident: &str) -> Result<(), IdentStoreError> {
+        sqlx::query("DELETE FROM originals WHERE ident = ?")
+            .bind(ident.to_ascii_lowercase())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub async fn count(&self) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM originals")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
     pub async fn get(&self, ident: &str) -> Result<Option<StoredOriginal>, IdentStoreError> {
         let ident = ident.to_ascii_lowercase();
         let list: Option<String> = sqlx::query_scalar("SELECT list FROM originals WHERE ident = ?")
@@ -158,6 +174,23 @@ mod tests {
         let upper = store.get(&ident.to_ascii_uppercase()).await.unwrap();
         assert_eq!(upper, Some(original()));
         assert_eq!(store.get("unknown").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn removes() {
+        let store = IdentStore::open(temp_file("remove")).await.unwrap();
+        let ident = store.store(&original()).await.unwrap();
+        let other = store.store(&original()).await.unwrap();
+        store.remove(&ident.to_ascii_uppercase()).await.unwrap();
+        assert_eq!(store.get(&ident).await.unwrap(), None);
+        assert!(store.get(&other).await.unwrap().is_some());
+        let reply_to: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM original_reply_to WHERE ident = ?")
+                .bind(&ident)
+                .fetch_one(&store.pool)
+                .await
+                .unwrap();
+        assert_eq!(reply_to, 0);
     }
 
     #[tokio::test]

@@ -134,8 +134,21 @@ async fn process_mail(
     };
 
     match Forwarder::process(list, &incoming, original.as_ref()) {
-        Action::Forward(forward) => {
-            match sender.forward(list, &raw, forward).await {
+        Action::Forward(mut forward) => {
+            let ident = match &forward.remember {
+                Some(original) => Some(store.store(original).await?),
+                None => None,
+            };
+            forward.from = forward.from.set_ident(ident.clone());
+            let sent = sender.forward(list, &raw, &forward).await;
+            // Nobody got the ident, and a retry stores the original again.
+            if sent.is_err()
+                && let Some(ident) = &ident
+                && let Err(e) = store.remove(ident).await
+            {
+                error!("Could not remove unused ident {ident}: {e}");
+            }
+            match sent {
                 Ok(skipped) if skipped.is_empty() => {}
                 Ok(skipped) => {
                     let notification = Notification::SkippedRecipients {
@@ -290,7 +303,7 @@ mod tests {
         let (port, sent) = fake_smtp().await;
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
         let transport = TransportConfig::Smtp(format!("smtp://127.0.0.1:{port}"));
-        let sender = Sender::new(owner, store.clone(), transport).unwrap();
+        let sender = Sender::new(owner, transport).unwrap();
         Setup {
             mailbox,
             store,
@@ -586,19 +599,42 @@ Authentication-Results: mx; dmarc=pass\nFrom: t1@qed-verein.de\n{CONTROL_HEADER}
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
         // nothing listens on port 1
         let transport = TransportConfig::Smtp("smtp://127.0.0.1:1".to_string());
-        let sender = Sender::new(owner, s.store.clone(), transport).unwrap();
-        let list = MockMailinglist::teilis();
+        let sender = Sender::new(owner, transport).unwrap();
+        let list = MockMailinglist::vorstand();
         let path = deliver(
             &s.mailbox,
             "1",
-            "orga@qed-verein.de",
-            "wuerzburg27-teilis@lists.qed-verein.de",
-            "o <orga@qed-verein.de>",
+            "max@example.org",
+            "vorstand@qed-verein.de",
+            "Max <max@example.org>",
         );
         let error = handle_mail(&list, &s.store, &sender, &s.notifier, &path)
             .await
             .unwrap_err();
         assert!(!error.is_permanent(), "{error}");
         assert!(path.exists());
+        // the retry stores it again
+        assert_eq!(s.store.count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn originals_of_mails_that_were_not_sent_are_not_kept() {
+        let s = setup("unsent-original").await;
+        let mut list = MockMailinglist::vorstand();
+        list.receivers = vec![MailAddress::new("unknown@qed-verein.de").unwrap()];
+        let path = deliver(
+            &s.mailbox,
+            "1",
+            "max@example.org",
+            "vorstand@qed-verein.de",
+            "Max <max@example.org>",
+        );
+        assert_eq!(
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+                .await
+                .unwrap(),
+            Outcome::Failed
+        );
+        assert_eq!(s.store.count().await, 0);
     }
 }

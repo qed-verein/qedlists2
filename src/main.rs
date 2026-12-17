@@ -376,7 +376,7 @@ async fn main() -> Result<()> {
     let reported = ReportedAddresses::open(state)
         .await
         .wrap_err("Could not open the reported addresses")?;
-    let sender = Sender::new(owner, store.clone(), transport).wrap_err("Invalid smtp_url")?;
+    let sender = Sender::new(owner, transport).wrap_err("Invalid smtp_url")?;
 
     let (trigger_sender, mut trigger_receiver) = channel(4);
     let (discovered_sender, mut discovered_receiver) = channel(64);

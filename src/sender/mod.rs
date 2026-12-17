@@ -1,6 +1,5 @@
 mod rewrite;
 
-use crate::idents::{IdentStore, IdentStoreError};
 use crate::interface::{MailAddress, Mailinglist};
 use crate::logic::Forward;
 use crate::sender::rewrite::to_mailbox;
@@ -18,8 +17,6 @@ pub const CONTROL_HEADER: &str = "X-Qedlists-Control";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {
-    #[error(transparent)]
-    Store(#[from] IdentStoreError),
     #[error(transparent)]
     Rewrite(#[from] RewriteError),
     #[error("Invalid envelope: {0}")]
@@ -39,7 +36,7 @@ impl SendError {
             SendError::Rewrite(_) | SendError::Envelope(_) | SendError::NoRecipients => true,
             SendError::Smtp(e) => e.is_permanent(),
             // Sendmail doesn't allow us to differentiate here
-            SendError::Store(_) | SendError::Sendmail(_) => false,
+            SendError::Sendmail(_) => false,
         }
     }
 }
@@ -77,21 +74,14 @@ impl Transport {
     }
 }
 
-/// Sends forwarded mails via smtp. Stores the originals we want to be able to
-/// reply to.
 pub struct Sender {
     transport: Transport,
-    store: IdentStore,
     /// Used as envelope sender and in the `List-*` headers.
     owner: MailAddress,
 }
 
 impl Sender {
-    pub fn new(
-        owner: MailAddress,
-        store: IdentStore,
-        transport_config: TransportConfig,
-    ) -> Result<Self, SmtpError> {
+    pub fn new(owner: MailAddress, transport_config: TransportConfig) -> Result<Self, SmtpError> {
         let transport = match transport_config {
             TransportConfig::Sendmail => Transport::Sendmail(AsyncSendmailTransport::new()),
             TransportConfig::Smtp(url) => Transport::Smtp(
@@ -100,11 +90,7 @@ impl Sender {
                     .build(),
             ),
         };
-        Ok(Self {
-            transport,
-            store,
-            owner,
-        })
+        Ok(Self { transport, owner })
     }
 
     pub fn owner(&self) -> &MailAddress {
@@ -147,18 +133,13 @@ impl Sender {
         &self,
         list: &impl Mailinglist,
         raw: &[u8],
-        mut forward: Forward,
+        forward: &Forward,
     ) -> Result<Vec<MailAddress>, SendError> {
-        if let Some(original) = &forward.remember {
-            let ident = self.store.store(original).await?;
-            forward.from = forward.from.set_ident(Some(ident));
-        }
-
         let info = ListInfo {
             address: list.address(),
             owner: self.owner.clone(),
         };
-        let message = rewrite(raw, &info, &forward)?;
+        let message = rewrite(raw, &info, forward)?;
 
         let (recipients, skipped) = valid_addresses(forward.recipients.iter());
 
