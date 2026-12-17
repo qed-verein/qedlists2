@@ -177,7 +177,7 @@ impl Mailinglist for QEDMailinglist {
         self.display_name.clone()
     }
 
-    fn from_address(&self) -> MailAddress {
+    fn address_from(&self) -> MailAddress {
         self.from_address.clone()
     }
 

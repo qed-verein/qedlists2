@@ -261,7 +261,7 @@ impl Forwarder {
         }
 
         let from_with =
-            |display_name: String| list.from_address().set_display_name(Some(display_name));
+            |display_name: String| list.address_from().set_display_name(Some(display_name));
         let forward = |from, to, recipients, reply_to, remember| {
             Action::Forward(Forward {
                 from,
@@ -299,7 +299,7 @@ impl Forwarder {
         }
 
         if ident.is_none() {
-            if list.from_address().local_part().len() + 1 + IDENT_LENGTH > MAX_LOCAL_PART_LENGTH {
+            if list.address_from().local_part().len() + 1 + IDENT_LENGTH > MAX_LOCAL_PART_LENGTH {
                 return Action::Reject(RejectReason::AddressTooLong);
             }
             // Replies go to a single Reply-To, otherwise to From.

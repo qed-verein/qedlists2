@@ -19,7 +19,7 @@ pub async fn query_mailinglist(
 
     let displayname = result.sender_display_name.unwrap_or_else(|| name.into());
 
-    let (address, from_address) = list_addresses(kind, &name, domains)?;
+    let (address, from_address) = list_addresses(kind, name, domains)?;
 
     let mut invalid_addresses = vec![];
     let mut check = |raw| sendable_addresses(raw, &mut invalid_addresses);
@@ -29,7 +29,7 @@ pub async fn query_mailinglist(
 
     Ok(QEDMailinglist {
         id: result.id,
-        kind: kind,
+        kind,
         moderation_state: result.moderation_state,
         senders,
         receivers,

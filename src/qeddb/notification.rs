@@ -1,6 +1,6 @@
 use crate::notify::{Notification, NotificationTexts};
 
-const PREFIX: &'static str = "[QED-Lists]";
+const PREFIX: &str = "[QED-Lists]";
 #[derive(Debug, Clone, Copy, Default)]
 pub struct QedNotificationTexts;
 

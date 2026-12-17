@@ -25,7 +25,7 @@ pub trait Mailinglist {
     /// supports replies, see [`Policy::repliers`]).
     fn reply_displayname(&self) -> String;
     /// Address used in the `From` header.
-    fn from_address(&self) -> MailAddress;
+    fn address_from(&self) -> MailAddress;
     /// Whether the original sender is set as `Reply-To`.
     fn reply_to_original(&self) -> bool;
 }
