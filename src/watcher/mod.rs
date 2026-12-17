@@ -1,71 +1,69 @@
 use inotify::{EventMask, Inotify, StreamExt, WatchDescriptor, WatchMask, Watches};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::Sender;
 use tracing::warn;
 
 use crate::scanner::MailFolder;
 
-/// thingy that handles notify and runs the scanner on changes
-/// should probably handle debouncing, could also just trigger a scan regularly?
-/// to handle downtimes we should either trigger a scan on spawn or maybe even just trigger a scan every n minutes?
-pub struct Watcher {
-    inotify: Inotify,
-    sender: Sender<usize>,
-    id: usize,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchEvent {
+    /// A mailbox (`<root>/<name>/new`) exists. Also sent again for known
+    /// mailboxes, so receivers have to handle duplicates.
+    MailboxFound(String),
+    /// A mail arrived in the folder watched with this id, see [`MailFolders`].
+    MailArrived(usize),
 }
 
-impl Watcher {
-    /// Sends `id` to `sender` whenever a mail arrives in `watch_dir`.
-    pub fn new(watch_dir: PathBuf, sender: Sender<usize>, id: usize) -> std::io::Result<Self> {
-        let inotify = inotify::Inotify::init()?;
-        inotify.watches().add(watch_dir, WatchMask::MOVED_TO)?;
-        Ok(Self {
-            inotify,
-            sender,
-            id,
-        })
-    }
+type FolderIds = Arc<Mutex<HashMap<WatchDescriptor, usize>>>;
 
-    pub async fn run(self) {
-        let mut buffer = [0; 4096];
-        let mut stream = self
-            .inotify
-            .into_event_stream(&mut buffer)
-            .expect("failed to init inotify");
-        while let Some(_event_or_error) = stream.next().await {
-            if self.sender.send(self.id).await.is_err() {
-                break;
-            }
-        }
-    }
-}
-
-/// Finds the mailboxes (`<root>/<name>/new`) in a folder, including those that
-/// are created later, and sends the `name` of each one that has a `new` folder.
-///
-/// Names are sent again when a mailbox was already known, so receivers have to
-/// handle duplicates.
-pub struct MailboxWatcher {
+/// Watches a maildir root for mailboxes and the mail folders added via
+/// [`MailFolders`]. Everything shares one inotify instance: their number is
+/// limited per user (often to 128), watches are not.
+pub struct MaildirWatcher {
     inotify: Inotify,
     watches: Watches,
     root: PathBuf,
     root_wd: WatchDescriptor,
-    sender: Sender<String>,
+    folder_ids: FolderIds,
+    sender: Sender<WatchEvent>,
 }
 
-impl MailboxWatcher {
-    pub fn new(root: PathBuf, sender: Sender<String>) -> std::io::Result<Self> {
+/// Adds mail folders to a running [`MaildirWatcher`].
+pub struct MailFolders {
+    watches: Watches,
+    ids: FolderIds,
+}
+
+impl MailFolders {
+    /// Reports mails moved into `folder` as [`WatchEvent::MailArrived`] with `id`.
+    pub fn watch(&mut self, folder: &Path, id: usize) -> std::io::Result<()> {
+        let wd = self.watches.add(folder, WatchMask::MOVED_TO)?;
+        self.ids.lock().unwrap().insert(wd, id);
+        Ok(())
+    }
+}
+
+impl MaildirWatcher {
+    pub fn new(root: PathBuf, sender: Sender<WatchEvent>) -> std::io::Result<(Self, MailFolders)> {
         let inotify = Inotify::init()?;
         let mut watches = inotify.watches();
         let root_wd = watches.add(&root, WatchMask::CREATE | WatchMask::MOVED_TO)?;
-        Ok(Self {
+        let folder_ids = FolderIds::default();
+        let folders = MailFolders {
+            watches: watches.clone(),
+            ids: folder_ids.clone(),
+        };
+        let watcher = Self {
             inotify,
             watches,
             root,
             root_wd,
+            folder_ids,
             sender,
-        })
+        };
+        Ok((watcher, folders))
     }
 
     /// Watches the mailbox directory for a `new` folder showing up. Returns
@@ -110,7 +108,11 @@ impl MailboxWatcher {
                 continue;
             };
             if Self::watch_mailbox(&mut self.watches, &self.root, &name, &mut mailboxes)
-                && self.sender.send(name).await.is_err()
+                && self
+                    .sender
+                    .send(WatchEvent::MailboxFound(name))
+                    .await
+                    .is_err()
             {
                 return;
             }
@@ -118,22 +120,27 @@ impl MailboxWatcher {
 
         while let Some(event) = stream.next().await {
             let Ok(event) = event else { continue };
-            let Some(event_name) = event.name else {
-                continue;
-            };
-            let found = if event.wd == self.root_wd {
-                let is_dir = event.mask.contains(EventMask::ISDIR);
-                mailbox_name(&event_name, is_dir).filter(|name| {
-                    Self::watch_mailbox(&mut self.watches, &self.root, name, &mut mailboxes)
-                })
+            let folder_id = self.folder_ids.lock().unwrap().get(&event.wd).copied();
+            let found = if let Some(id) = folder_id {
+                Some(WatchEvent::MailArrived(id))
+            } else if let Some(event_name) = event.name {
+                if event.wd == self.root_wd {
+                    let is_dir = event.mask.contains(EventMask::ISDIR);
+                    mailbox_name(&event_name, is_dir).filter(|name| {
+                        Self::watch_mailbox(&mut self.watches, &self.root, name, &mut mailboxes)
+                    })
+                } else {
+                    mailboxes
+                        .get(&event.wd)
+                        .filter(|_| event_name == "new")
+                        .cloned()
+                }
+                .map(WatchEvent::MailboxFound)
             } else {
-                mailboxes
-                    .get(&event.wd)
-                    .filter(|_| event_name == "new")
-                    .cloned()
+                None
             };
-            if let Some(name) = found
-                && self.sender.send(name).await.is_err()
+            if let Some(found) = found
+                && self.sender.send(found).await.is_err()
             {
                 return;
             }
@@ -154,39 +161,84 @@ mod tests {
     use tokio::sync::mpsc::{Receiver, channel};
     use tokio::time::timeout;
 
-    async fn next(receiver: &mut Receiver<String>) -> Option<String> {
+    async fn next(receiver: &mut Receiver<WatchEvent>) -> Option<WatchEvent> {
         timeout(Duration::from_millis(500), receiver.recv())
             .await
             .ok()
             .flatten()
     }
 
+    fn found(name: &str) -> Option<WatchEvent> {
+        Some(WatchEvent::MailboxFound(name.into()))
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("qedlists2-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
     #[tokio::test]
     async fn finds_existing_and_new_mailboxes() {
-        let root = std::env::temp_dir().join(format!("qedlists2-mailboxes-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = temp_root("mailboxes");
         std::fs::create_dir_all(root.join("existing/new")).unwrap();
         std::fs::create_dir_all(root.join("without-new")).unwrap();
         std::fs::create_dir_all(root.join(".hidden/new")).unwrap();
         std::fs::write(root.join("file"), "").unwrap();
 
         let (sender, mut receiver) = channel(16);
-        tokio::spawn(MailboxWatcher::new(root.clone(), sender).unwrap().run());
-        assert_eq!(next(&mut receiver).await.as_deref(), Some("existing"));
+        let (watcher, _) = MaildirWatcher::new(root.clone(), sender).unwrap();
+        tokio::spawn(watcher.run());
+        assert_eq!(next(&mut receiver).await, found("existing"));
         assert_eq!(next(&mut receiver).await, None);
 
         // `new` created after the mailbox
         std::fs::create_dir_all(root.join("late")).unwrap();
         assert_eq!(next(&mut receiver).await, None);
         std::fs::create_dir(root.join("late/new")).unwrap();
-        assert_eq!(next(&mut receiver).await.as_deref(), Some("late"));
+        assert_eq!(next(&mut receiver).await, found("late"));
 
         // `new` created for an already existing directory
         std::fs::create_dir(root.join("without-new/new")).unwrap();
-        assert_eq!(next(&mut receiver).await.as_deref(), Some("without-new"));
+        assert_eq!(next(&mut receiver).await, found("without-new"));
 
         // everything at once
         std::fs::create_dir_all(root.join("complete/new")).unwrap();
-        assert_eq!(next(&mut receiver).await.as_deref(), Some("complete"));
+        assert_eq!(next(&mut receiver).await, found("complete"));
+    }
+
+    #[tokio::test]
+    async fn reports_mails_in_many_mailboxes() {
+        let root = temp_root("many-mailboxes");
+        // more than the usual limit of inotify instances per user
+        let count = 200;
+        for i in 0..count {
+            std::fs::create_dir_all(root.join(i.to_string()).join("new")).unwrap();
+        }
+
+        let (sender, mut receiver) = channel(count + 16);
+        let (watcher, mut folders) = MaildirWatcher::new(root.clone(), sender).unwrap();
+        tokio::spawn(watcher.run());
+        for _ in 0..count {
+            assert!(matches!(
+                next(&mut receiver).await,
+                Some(WatchEvent::MailboxFound(_))
+            ));
+        }
+        for i in 0..count {
+            folders
+                .watch(&root.join(i.to_string()).join("new"), i)
+                .unwrap();
+        }
+
+        for i in [0, count - 1] {
+            let tmp = root.join(format!("mail-{i}"));
+            std::fs::write(&tmp, "mail").unwrap();
+            std::fs::rename(&tmp, root.join(i.to_string()).join("new/mail")).unwrap();
+            assert_eq!(next(&mut receiver).await, Some(WatchEvent::MailArrived(i)));
+        }
+        // created directly instead of moved, so maybe not complete yet
+        std::fs::write(root.join("0/new/written"), "mail").unwrap();
+        assert_eq!(next(&mut receiver).await, None);
     }
 }

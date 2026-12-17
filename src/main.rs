@@ -12,12 +12,12 @@ use qedlists2::scanner;
 use qedlists2::scanner::MailFolder;
 use qedlists2::sender::{Sender, TransportConfig};
 use qedlists2::state;
-use qedlists2::watcher::{MailboxWatcher, Watcher};
+use qedlists2::watcher::{MailFolders, MaildirWatcher, WatchEvent};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use tokio::sync::mpsc::{self, channel};
+use tokio::sync::mpsc::channel;
 use tracing::{Level, error, info, warn};
 use tracing_subscriber::FmtSubscriber;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -158,7 +158,7 @@ struct App {
     sender: Sender,
     retries: Retries,
     reported: ReportedAddresses,
-    trigger_sender: mpsc::Sender<usize>,
+    folders: MailFolders,
     mailboxes: Vec<ListMailbox>,
     known: HashMap<String, usize>,
     /// Mailbox folders that are not (yet) a working mailinglist.
@@ -185,14 +185,9 @@ impl App {
             .join(list.address().local_part())
             .join(MailFolder::New);
         let id = self.mailboxes.len();
-        let watcher = match Watcher::new(new.clone(), self.trigger_sender.clone(), id) {
-            Ok(watcher) => watcher,
-            Err(e) => {
-                warn!("Could not watch {new:?}: {e}");
-                return;
-            }
-        };
-        tokio::spawn(watcher.run());
+        if let Err(e) = self.folders.watch(&new, id) {
+            error!("Could not watch {new:?}, it is only scanned every minute: {e}");
+        }
         self.pending.remove(name);
         self.known.insert(name.to_string(), id);
         self.mailboxes.push(ListMailbox {
@@ -378,11 +373,10 @@ async fn main() -> Result<()> {
         .wrap_err("Could not open the reported addresses")?;
     let sender = Sender::new(owner, transport).wrap_err("Invalid smtp_url")?;
 
-    let (trigger_sender, mut trigger_receiver) = channel(4);
-    let (discovered_sender, mut discovered_receiver) = channel(64);
-    let mailbox_watcher = MailboxWatcher::new(maildir.clone(), discovered_sender)
+    let (event_sender, mut events) = channel(64);
+    let (watcher, folders) = MaildirWatcher::new(maildir.clone(), event_sender)
         .wrap_err_with(|| format!("Could not watch {maildir:?}"))?;
-    tokio::spawn(mailbox_watcher.run());
+    tokio::spawn(watcher.run());
 
     let mut app = App {
         pool,
@@ -392,7 +386,7 @@ async fn main() -> Result<()> {
         sender,
         retries,
         reported,
-        trigger_sender,
+        folders,
         mailboxes: vec![],
         known: HashMap::new(),
         pending: HashSet::new(),
@@ -401,8 +395,10 @@ async fn main() -> Result<()> {
     let mut rescan = tokio::time::interval(RESCAN_INTERVAL);
     loop {
         tokio::select! {
-            Some(name) = discovered_receiver.recv() => app.register(&name).await,
-            Some(id) = trigger_receiver.recv() => app.scan(id).await,
+            Some(event) = events.recv() => match event {
+                WatchEvent::MailboxFound(name) => app.register(&name).await,
+                WatchEvent::MailArrived(id) => app.scan(id).await,
+            },
             _ = rescan.tick() => {
                 for name in app.pending.clone() {
                     app.register(&name).await;

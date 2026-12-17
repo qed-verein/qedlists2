@@ -262,8 +262,8 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### `new` auf Umbenennungen beobachten
 
-- **Code:** `WatchMask::MOVED_TO` (`src/watcher/mod.rs:20`), `src/scanner/mod.rs`
-- **Was/Wieso:** Eine Mail wird zuerst nach `tmp` geschrieben und erst nach `new` umbenannt, wenn sie vollständig ist. Wir reagieren deshalb nur auf Umbenennungen nach `new` (`MOVED_TO`) und sehen nie halb geschriebene Mails. Nach der Bearbeitung werden Mails per Umbenennen nach `cur`, `hold` oder `rejected` verschoben, was innerhalb eines Dateisystems atomar ist.
+- **Code:** `WatchMask::MOVED_TO` in `MailFolders::watch` (`src/watcher/mod.rs`), `src/scanner/mod.rs`
+- **Was/Wieso:** Eine Mail wird zuerst nach `tmp` geschrieben und erst nach `new` umbenannt, wenn sie vollständig ist. Wir reagieren deshalb nur auf Umbenennungen nach `new` (`MOVED_TO`) und sehen nie halb geschriebene Mails. Nach der Bearbeitung werden Mails per Umbenennen nach `cur`, `hold` oder `rejected` verschoben, was innerhalb eines Dateisystems atomar ist. Alle Ordner werden mit einer einzigen inotify-Instanz beobachtet, weil die Anzahl der Instanzen pro Benutzer:in begrenzt ist (oft auf 128), die der Watches dagegen kaum.
 - **Quellen:**
   - https://cr.yp.to/proto/maildir.html
   - https://en.wikipedia.org/wiki/Maildir
