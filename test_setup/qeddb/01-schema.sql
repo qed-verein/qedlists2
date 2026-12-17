@@ -4,7 +4,7 @@
 
 CREATE TABLE mailinglists (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    kind ENUM('manual', 'function', 'organizers', 'participants', 'exchange', 'bulletin') NOT NULL,
+    kind ENUM('manual', 'function', 'organizers', 'participants', 'exchange', 'bulletin', 'participants_legacy') NOT NULL,
     moderation_state ENUM('never', 'always', 'unknown_senders') NOT NULL,
     title VARCHAR(255) NULL,
     sender_display_name VARCHAR(255) NULL

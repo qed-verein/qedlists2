@@ -162,22 +162,32 @@ async fn austausch_shows_the_sender_and_replies_go_to_the_list() {
 #[tokio::test]
 async fn legacy_lists_send_from_no_reply_with_reply_to_the_sender() {
     let t = token();
-    let max = address("max", &t);
+    legacy_list_sends_from_no_reply(&t, "bulletin", &t).await;
+}
+
+#[tokio::test]
+async fn old_participant_lists_are_legacy_lists() {
+    let t = token();
+    legacy_list_sends_from_no_reply(&t, "participants_legacy", &format!("{t}-teilnehmer")).await;
+}
+
+async fn legacy_list_sends_from_no_reply(t: &str, kind: &str, list: &str) {
+    let max = address("max", t);
     let db = qeddb().await;
     create_list(
         &db,
-        &t,
-        "bulletin",
+        list,
+        kind,
         "never",
-        &[Subscription::new(address("member", &t)).receiver()],
+        &[Subscription::new(address("member", t)).receiver()],
     )
     .await;
-    let mut qedlists = Qedlists::start(&t, &[&t]);
+    let mut qedlists = Qedlists::start(t, &[list]);
 
     let subject = format!("Newsletter {t}");
-    let mut mail = Incoming::new(&max, &t, &subject);
+    let mut mail = Incoming::new(&max, list, &subject);
     mail.from = format!("Max Muster <{max}>");
-    qedlists.deliver(&t, &mail);
+    qedlists.deliver(list, &mail);
     let received = qedlists
         .wait_for_mail(&mailbox("member"), &subject)
         .await

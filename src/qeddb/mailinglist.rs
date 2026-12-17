@@ -44,6 +44,7 @@ pub enum Kind {
     Participants,
     Exchange,
     Bulletin,
+    ParticipantsLegacy,
 }
 #[derive(Debug, Copy, Clone, sqlx::Type)]
 #[sqlx(type_name = "moderation_state", rename_all = "snake_case")]
@@ -97,8 +98,10 @@ pub fn list_addresses(
 
     let address = on_list_domain(title)?;
     let from_address = match kind {
-        Kind::Manual | Kind::Bulletin => MailAddress::new(&domains.no_reply_address)
-            .map_err(|_| invalid(&domains.no_reply_address))?,
+        Kind::Manual | Kind::Bulletin | Kind::ParticipantsLegacy => {
+            MailAddress::new(&domains.no_reply_address)
+                .map_err(|_| invalid(&domains.no_reply_address))?
+        }
         Kind::Participants => {
             let base = title
                 .strip_suffix("-teilis")
@@ -118,7 +121,10 @@ pub fn list_addresses(
 
 impl QEDMailinglist {
     fn is_legacy(&self) -> bool {
-        matches!(self.kind, Kind::Manual | Kind::Bulletin)
+        matches!(
+            self.kind,
+            Kind::Manual | Kind::Bulletin | Kind::ParticipantsLegacy
+        )
     }
 }
 
@@ -149,7 +155,11 @@ impl Mailinglist for QEDMailinglist {
         };
         let repliers = match self.kind {
             Kind::Function | Kind::Organizers => Some(Access::Only(self.receivers.clone())),
-            Kind::Manual | Kind::Participants | Kind::Exchange | Kind::Bulletin => None,
+            Kind::Manual
+            | Kind::Participants
+            | Kind::Exchange
+            | Kind::Bulletin
+            | Kind::ParticipantsLegacy => None,
         };
         Policy {
             senders,
@@ -169,7 +179,7 @@ impl Mailinglist for QEDMailinglist {
                 format!("{name} via {}", self.display_name)
             }
             Kind::Participants => self.display_name.clone(),
-            Kind::Manual | Kind::Bulletin => name.to_string(),
+            Kind::Manual | Kind::Bulletin | Kind::ParticipantsLegacy => name.to_string(),
         }
     }
 
@@ -297,6 +307,21 @@ mod tests {
             public(Kind::Bulletin, "newsletter"),
             "newsletter@lists.qed-verein.de"
         );
+    }
+
+    #[test]
+    fn old_participant_lists_are_legacy() {
+        assert_eq!(
+            addresses(Kind::ParticipantsLegacy, "wuerzburg26-teilnehmer").unwrap(),
+            (
+                "wuerzburg26-teilnehmer@lists.qed-verein.de".into(),
+                "no-reply@qed-verein.de".into()
+            )
+        );
+        let list = list(Kind::ParticipantsLegacy, "wuerzburg26-teilnehmer");
+        assert!(list.reply_to_original());
+        assert_eq!(list.policy().repliers, None);
+        assert_eq!(list.displayname("Max"), "Max");
     }
 
     #[test]
