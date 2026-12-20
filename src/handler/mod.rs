@@ -1,6 +1,7 @@
+//! Executes actions that were determined by the logic.
 use crate::idents::{IdentStore, IdentStoreError};
 use crate::interface::{InvalidAddress, MailAddress, Mailinglist};
-use crate::logic::{Action, Forwarder, IncomingMail};
+use crate::logic::{Action, Forward, Forwarder, IncomingMail, NotAccepted};
 use crate::notify::{Notification, Notifier, notify_or_log};
 use crate::scanner::{self, MailFolder};
 #[cfg(test)]
@@ -48,8 +49,6 @@ impl HandleError {
     }
 }
 
-/// A folder of its own rather than `rejected`, so that mails the list refused
-/// stay distinguishable from mails we failed to handle.
 pub async fn give_up(
     path: &Path,
     reason: &HandleError,
@@ -57,6 +56,8 @@ pub async fn give_up(
 ) -> std::io::Result<Outcome> {
     error!("Giving up on {path:?}: {reason}");
     let control_mail = is_control_mail(path).await;
+    // A folder of its own rather than `rejected`, so that mails the list refused
+    // stay distinguishable from mails we failed to handle.
     let target = scanner::move_to(path, MailFolder::Failed).await?;
     // Our own notification failing again would create the next one.
     if !control_mail {
@@ -106,6 +107,81 @@ pub async fn handle_mail(
     }
 }
 
+async fn handle_forward(
+    mut forward: Forward,
+    list: &impl Mailinglist,
+    store: &IdentStore,
+    sender: &Sender,
+    notifier: &impl Notifier,
+    path: &Path,
+    raw: Vec<u8>,
+) -> Result<Outcome, HandleError> {
+    let ident = match &forward.remember {
+        Some(original) => Some(store.store(original).await?),
+        None => None,
+    };
+    forward.from = forward.from.set_ident(ident.clone());
+    let sent = sender.forward(list, &raw, &forward).await;
+    // Nobody got the ident, and a retry stores the original again.
+    if sent.is_err()
+        && let Some(ident) = &ident
+        && let Err(e) = store.remove(ident).await
+    {
+        error!("Could not remove unused ident {ident}: {e}");
+    }
+    let skipped = match sent {
+        Ok(skipped) => skipped,
+        // Trying again does not help, and there is nobody to miss it.
+        Err(SendError::NoRecipients) => {
+            warn!("Nobody to forward {path:?} to");
+            vec![]
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let target = scanner::move_to(path, MailFolder::Cur).await?;
+    if !skipped.is_empty() {
+        let notification = Notification::SkippedRecipients {
+            mail: target,
+            recipients: skipped,
+        };
+        notify_or_log(notifier, notification).await;
+    }
+    Ok(Outcome::Forwarded)
+}
+
+async fn handle_moderation(
+    moderators: Vec<MailAddress>,
+    reason: NotAccepted,
+    sender: &Sender,
+    path: &Path,
+    incoming: IncomingMail,
+) -> Result<Outcome, HandleError> {
+    // todo: send control mails to the moderators
+    // This is only a dummy impl for testing purposes
+    let notified = sender
+                .send_text_mail(
+                    MailAddress::with_name("Control", "control@lists.qed-verein.de")?,
+                    &moderators,
+                    "Mail held for moderation",
+                    &format!(
+                        "There is a mail held for moderation:\nEnvelope From:{}\nFrom: {}\nTo: {}\nReason{reason}",
+                        crate::logic::envelope_display(&incoming.envelope_from), incoming.from, incoming.recipient
+                    ),
+                )
+                .await;
+    match notified {
+        Ok(()) => {}
+        // Trying again does not help, and the mail is safe in `hold`.
+        Err(SendError::NoRecipients) => {
+            warn!("No moderators to notify about {path:?}")
+        }
+        Err(e) => return Err(e.into()),
+    }
+    warn!("Holding {path:?} for moderation by {moderators:?}");
+    scanner::move_to(path, MailFolder::Hold).await?;
+    Ok(Outcome::Held)
+}
+
 async fn process_mail(
     list: &impl Mailinglist,
     store: &IdentStore,
@@ -134,64 +210,11 @@ async fn process_mail(
     };
 
     match Forwarder::process(list, &incoming, original.as_ref()) {
-        Action::Forward(mut forward) => {
-            let ident = match &forward.remember {
-                Some(original) => Some(store.store(original).await?),
-                None => None,
-            };
-            forward.from = forward.from.set_ident(ident.clone());
-            let sent = sender.forward(list, &raw, &forward).await;
-            // Nobody got the ident, and a retry stores the original again.
-            if sent.is_err()
-                && let Some(ident) = &ident
-                && let Err(e) = store.remove(ident).await
-            {
-                error!("Could not remove unused ident {ident}: {e}");
-            }
-            let skipped = match sent {
-                Ok(skipped) => skipped,
-                // Trying again does not help, and there is nobody to miss it.
-                Err(SendError::NoRecipients) => {
-                    warn!("Nobody to forward {path:?} to");
-                    vec![]
-                }
-                Err(e) => return Err(e.into()),
-            };
-            let target = scanner::move_to(path, MailFolder::Cur).await?;
-            if !skipped.is_empty() {
-                let notification = Notification::SkippedRecipients {
-                    mail: target,
-                    recipients: skipped,
-                };
-                notify_or_log(notifier, notification).await;
-            }
-            Ok(Outcome::Forwarded)
+        Action::Forward(forward) => {
+            handle_forward(forward, list, store, sender, notifier, path, raw).await
         }
         Action::HoldForModeration { moderators, reason } => {
-            // todo: send control mails to the moderators
-            // This is only a dummy impl for testing purposes
-            let notified = sender
-                .send_text_mail(
-                    MailAddress::with_name("Control", "control@lists.qed-verein.de")?,
-                    &moderators,
-                    "Mail held for moderation",
-                    &format!(
-                        "There is a mail held for moderation:\nEnvelope From:{}\nFrom: {}\nTo: {}\nReason{reason}",
-                        crate::logic::envelope_display(&incoming.envelope_from), incoming.from, incoming.recipient
-                    ),
-                )
-                .await;
-            match notified {
-                Ok(()) => {}
-                // Trying again does not help, and the mail is safe in `hold`.
-                Err(SendError::NoRecipients) => {
-                    warn!("No moderators to notify about {path:?}")
-                }
-                Err(e) => return Err(e.into()),
-            }
-            warn!("Holding {path:?} for moderation by {moderators:?}");
-            scanner::move_to(path, MailFolder::Hold).await?;
-            Ok(Outcome::Held)
+            handle_moderation(moderators, reason, sender, path, incoming).await
         }
         Action::Reject(reason) => {
             // todo: send an info mail to the webmaster
