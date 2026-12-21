@@ -214,7 +214,7 @@ mod tests {
     fn invalid_and_duplicate_recipients_are_skipped() {
         let addresses = [
             MailAddress::new("a@example.org").unwrap(),
-            MailAddress::new("not valid@example.org").unwrap(),
+            MailAddress::new("not..valid@example.org").unwrap(),
             MailAddress::new("a@example.org").unwrap(),
             MailAddress::new("b@example.org").unwrap(),
         ];

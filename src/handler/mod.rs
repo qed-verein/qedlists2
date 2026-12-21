@@ -524,7 +524,7 @@ mod tests {
         let list = list_with_receivers(&[
             "t1@qed-verein.de",
             "unknown@qed-verein.de",
-            "not valid@qed-verein.de",
+            "not..valid@qed-verein.de",
             "t2@qed-verein.de",
         ]);
         let path = deliver_to_austausch(&s.mailbox, "1");
@@ -540,7 +540,7 @@ mod tests {
             s.notifier.sent(),
             [Notification::SkippedRecipients {
                 mail: s.mailbox.join(MailFolder::Cur).join("1:2,"),
-                recipients: vec![MailAddress::new("not valid@qed-verein.de").unwrap()],
+                recipients: vec![MailAddress::new("not..valid@qed-verein.de").unwrap()],
             }]
         );
     }

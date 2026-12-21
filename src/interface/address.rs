@@ -20,18 +20,27 @@ pub struct MailAddress {
 pub struct InvalidAddress(pub String);
 
 impl MailAddress {
+    /// Parse from a string. `address` may only contain an address, not
+    /// a display name. No splitting at + happens in the local part.
     pub fn new(address: &str) -> Result<Self, InvalidAddress> {
-        match address.rsplit_once('@') {
-            Some((local_part, domain)) if !local_part.is_empty() && !domain.is_empty() => {
-                Ok(Self {
-                    display_name: None,
-                    local_part: local_part.into(),
-                    domain: domain.into(),
-                    ident: None,
-                })
-            }
-            _ => Err(InvalidAddress(address.into())),
+        let invalid = || InvalidAddress(address.into());
+        let trimmed = address.trim();
+        if trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ','))
+        {
+            return Err(invalid());
         }
+        let (local_part, domain) = trimmed.split_once('@').ok_or_else(invalid)?;
+        if local_part.is_empty() || domain.is_empty() || domain.contains('@') {
+            return Err(invalid());
+        }
+        Ok(Self {
+            display_name: None,
+            local_part: local_part.into(),
+            domain: domain.into(),
+            ident: None,
+        })
     }
 
     pub fn parse_with_ident(address: &str) -> Result<Self, InvalidAddress> {
@@ -237,6 +246,38 @@ mod tests {
         assert!(MailAddress::new("nope").is_err());
         assert!(MailAddress::new("@domain").is_err());
         assert!(MailAddress::new("user@").is_err());
+    }
+
+    #[test]
+    fn rejects_display_names_and_lists() {
+        for input in [
+            "Max Muster <max@example.org>",
+            "Max Muster max@example.org",
+            "<max@example.org>",
+            "max@example.org>",
+            "a@example.org, b@example.org",
+            "a@example.org,b@example.org",
+            "max@example.orgevil@x.org",
+            "max@@example.org",
+            "max\tmuster@example.org",
+            "max\u{a0}muster@example.org",
+            "max@example.org\r\n x",
+            "max\u{0}@example.org",
+        ] {
+            assert!(MailAddress::new(input).is_err(), "accepted {input:?}");
+        }
+    }
+
+    #[test]
+    fn trims_surrounding_whitespace() {
+        let addr = MailAddress::new(" \tmax@example.org\r\n").unwrap();
+        assert_eq!(addr.address(), "max@example.org");
+    }
+
+    #[test]
+    fn accepts_unusual_but_valid_characters() {
+        let input = "a.b!#$%&'*+/=?^_`{|}~-ü@example.org";
+        assert_eq!(MailAddress::new(input).unwrap().address(), input);
     }
 
     #[test]
