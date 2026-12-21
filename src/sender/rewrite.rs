@@ -15,6 +15,8 @@ pub enum RewriteError {
 pub struct ListInfo {
     pub address: MailAddress,
     pub owner: MailAddress,
+    /// See [`crate::logic::list_marker`].
+    pub marker: String,
 }
 
 /// Headers of the original that are replaced or have to go because we change the mail.
@@ -81,10 +83,6 @@ fn mailto_encode(text: &str) -> String {
         .collect()
 }
 
-fn list_id(address: &MailAddress) -> String {
-    format!("{}.{}", address.local_part(), address.domain())
-}
-
 /// The headers we add to a forwarded mail.
 fn new_headers(list: &ListInfo, forward: &Forward) -> Result<Headers, RewriteError> {
     let mut headers = Headers::new();
@@ -117,7 +115,7 @@ fn new_headers(list: &ListInfo, forward: &Forward) -> Result<Headers, RewriteErr
         "X-Original-From",
         to_mailbox(&forward.x_original_from)?.to_string(),
     )?;
-    raw(LIST_MARKER_HEADER, list_address.to_ascii_lowercase())?;
+    raw(LIST_MARKER_HEADER, list.marker.clone())?;
     raw("List-Owner", format!("<mailto:{owner}>"))?;
     raw("List-Help", subject("Hilfe+zu"))?;
     raw("List-Subscribe", subject("Eintragen+in"))?;
@@ -127,7 +125,7 @@ fn new_headers(list: &ListInfo, forward: &Forward) -> Result<Headers, RewriteErr
         format!(
             "{} <{}>",
             list.address.local_part().to_uppercase(),
-            list_id(&list.address)
+            list.marker
         ),
     )?;
     raw("List-Post", format!("<mailto:{list_address}>"))?;
@@ -231,6 +229,7 @@ mod tests {
         ListInfo {
             address: addr(None, "wuerzburg27@lists.qed-verein.de"),
             owner: addr(None, "webmaster@qed-verein.de"),
+            marker: "id-wuerzburg27.lists.qed-verein.de".into(),
         }
     }
 
@@ -303,13 +302,13 @@ Hallo\nWelt\n.\n";
         let original_from = headers.get("X-Original-From").unwrap();
         assert!(String::from_utf8_lossy(original_from.raw_value()).contains("joerg@example.org"));
         assert!(
-            text.contains("List-Id: WUERZBURG27 <wuerzburg27.lists.qed-verein.de>\r\n"),
+            text.contains("List-Id: WUERZBURG27 <id-wuerzburg27.lists.qed-verein.de>\r\n"),
             "{text:?}"
         );
         assert!(text.contains("List-Unsubscribe: <mailto:webmaster@qed-verein.de?subject=Austragen+aus+wuerzburg27%40lists.qed-verein.de>\r\n"), "{text:?}");
         assert!(text.contains("List-Post: <mailto:wuerzburg27@lists.qed-verein.de>\r\n"));
         assert!(text.contains("Precedence: list\r\n"));
-        assert!(text.contains("X-Qedlists-List: wuerzburg27@lists.qed-verein.de\r\n"));
+        assert!(text.contains("X-Qedlists-List: id-wuerzburg27.lists.qed-verein.de\r\n"));
     }
 
     #[test]
@@ -351,7 +350,7 @@ X-Spamd-Bar: +++\n";
 
     #[test]
     fn keeps_the_markers_of_earlier_lists() {
-        let mail = [b"X-Qedlists-List: other@lists.qed-verein.de\n", MAIL].concat();
+        let mail = [b"X-Qedlists-List: id-other.lists.qed-verein.de\n", MAIL].concat();
         let out = rewrite(&mail, &list(), &forward()).unwrap();
         let message = MessageParser::new().parse(&out).unwrap();
         let markers: Vec<_> = message
@@ -362,8 +361,8 @@ X-Spamd-Bar: +++\n";
         assert_eq!(
             markers,
             [
-                "other@lists.qed-verein.de",
-                "wuerzburg27@lists.qed-verein.de"
+                "id-other.lists.qed-verein.de",
+                "id-wuerzburg27.lists.qed-verein.de"
             ]
         );
     }

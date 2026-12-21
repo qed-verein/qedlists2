@@ -1,7 +1,7 @@
 mod rewrite;
 
 use crate::interface::{MailAddress, Mailinglist};
-use crate::logic::Forward;
+use crate::logic::{Forward, list_marker};
 use crate::sender::rewrite::to_mailbox;
 use lettre::address::{Address, Envelope};
 use lettre::message::header::{ContentType, HeaderName, HeaderValue};
@@ -138,6 +138,7 @@ impl Sender {
         let info = ListInfo {
             address: list.address(),
             owner: self.owner.clone(),
+            marker: list_marker(list),
         };
         let message = rewrite(raw, &info, forward)?;
 

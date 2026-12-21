@@ -120,6 +120,10 @@ impl QEDMailinglist {
 }
 
 impl Mailinglist for QEDMailinglist {
+    fn id(&self) -> String {
+        format!("{}", self.id)
+    }
+
     fn address(&self) -> MailAddress {
         self.address.clone()
     }

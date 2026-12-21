@@ -12,6 +12,13 @@ pub use spam::{AuthResult, CheckResults, SpamPolicy, SpamResult};
 
 /// Everything the forwarding logic needs to know about a mailinglist.
 pub trait Mailinglist {
+    /// A persistent identifier for this list. The address may change over the lifetime
+    /// of the list. This may never change.
+    ///
+    /// Ids are compared ignoring ASCII case, and are used as the label of
+    /// `List-Id` (RFC 2919), so they may only consist of letters, digits and
+    /// ``!#$%&'*+-/=?^_`{|}~``.
+    fn id(&self) -> String;
     /// The address mails to this list are sent to.
     fn address(&self) -> MailAddress;
     /// The address people know the list by, shown as `To` of forwarded mails.

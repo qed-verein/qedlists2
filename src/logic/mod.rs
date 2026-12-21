@@ -22,7 +22,7 @@ pub struct IncomingMail {
     pub recipient: MailAddress,
     pub from: MailAddress,
     pub reply_to: Vec<MailAddress>,
-    /// Lists (see [`list_id`]) that already forwarded this mail.
+    /// Markers (see [`list_marker`]) of the lists that already forwarded this mail.
     pub processed_by: Vec<String>,
     /// The results of the SPF, DMARC and spam checks done by rspamd.
     pub checks: CheckResults,
@@ -122,9 +122,10 @@ pub fn envelope_display(sender: &Option<MailAddress>) -> String {
     }
 }
 
-/// Identifies a list in stored originals and loop markers.
-pub fn list_id(list: &impl Mailinglist) -> String {
-    list.address().address().to_ascii_lowercase()
+/// Marks mails forwarded by `list` (see [`LIST_MARKER_HEADER`]) and identifies
+/// it in `List-Id`: `<id>.<domain>`, as RFC 2919 wants it.
+pub fn list_marker(list: &impl Mailinglist) -> String {
+    format!("{}.{}", list.id(), list.address().domain())
 }
 
 fn to_mail_address(mbox: Mailbox) -> Option<MailAddress> {
@@ -194,7 +195,7 @@ impl IncomingMail {
         let processed_by = headers
             .all(HeaderName::from(LIST_MARKER_HEADER))
             .filter_map(|header| std::str::from_utf8(header.raw_value()).ok())
-            .map(|value| value.trim().to_ascii_lowercase())
+            .map(|value| value.trim().to_string())
             .collect();
 
         let first_envelope = |name: HeaderName| {
@@ -236,8 +237,12 @@ impl Forwarder {
         mail: &IncomingMail,
         original: Option<&StoredOriginal>,
     ) -> Action {
-        let list_id = list_id(list);
-        if mail.processed_by.contains(&list_id) {
+        let marker = list_marker(list);
+        if mail
+            .processed_by
+            .iter()
+            .any(|seen| seen.eq_ignore_ascii_case(&marker))
+        {
             return Action::Reject(RejectReason::Loop);
         }
         let policy = list.policy();
@@ -312,7 +317,7 @@ impl Forwarder {
             };
             let name = mail.from.attribution_name_replying_to(&reply_target);
             let remember = StoredOriginal {
-                list: list_id,
+                list: list.id(),
                 reply_to: vec![reply_target],
             };
             return forward(
@@ -326,7 +331,7 @@ impl Forwarder {
 
         match original {
             None => Action::Reject(RejectReason::UnknownIdent),
-            Some(original) if original.list != list_id => {
+            Some(original) if !original.list.eq_ignore_ascii_case(&list.id()) => {
                 Action::Reject(RejectReason::IdentOfOtherList)
             }
             Some(original) => forward(
@@ -441,7 +446,7 @@ mod tests {
         assert!(forward.reply_to.is_empty());
         assert_eq!(forward.x_original_from, incoming.from);
         let remembered = forward.remember.unwrap();
-        assert_eq!(remembered.list, "vorstand@qed-verein.de");
+        assert_eq!(remembered.list, "id-vorstand");
         assert_eq!(addresses(&remembered.reply_to), ["max@example.org"]);
     }
 
@@ -495,7 +500,7 @@ mod tests {
         let list = MockMailinglist::vorstand();
         let incoming = mail("v1@qed-verein.de", "vorstand+abc@qed-verein.de");
         let original = StoredOriginal {
-            list: "vorstand@qed-verein.de".into(),
+            list: "id-vorstand".into(),
             reply_to: vec![addr("max@example.org")],
         };
         let forward = forward(Forwarder::process(&list, &incoming, Some(&original)));
@@ -526,7 +531,7 @@ mod tests {
 
     fn original() -> StoredOriginal {
         StoredOriginal {
-            list: "vorstand@qed-verein.de".into(),
+            list: "id-vorstand".into(),
             reply_to: vec![addr("max@example.org")],
         }
     }
@@ -811,15 +816,15 @@ mod tests {
     fn mails_already_forwarded_by_the_list_are_rejected() {
         let list = MockMailinglist::vorstand();
         let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
-        incoming.processed_by = vec!["vorstand@qed-verein.de".into()];
+        incoming.processed_by = vec!["ID-Vorstand.qed-verein.de".into()];
         assert_eq!(
             Forwarder::process(&list, &incoming, None),
             Action::Reject(RejectReason::Loop)
         );
         // went through another list in between
         incoming.processed_by = vec![
-            "other@lists.qed-verein.de".into(),
-            "vorstand@qed-verein.de".into(),
+            "id-other.lists.qed-verein.de".into(),
+            "id-vorstand.qed-verein.de".into(),
         ];
         assert_eq!(
             Forwarder::process(&list, &incoming, None),
@@ -940,7 +945,7 @@ Hi\n";
             addresses(&mail.reply_to),
             ["a@example.org", "b@example.org"]
         );
-        assert_eq!(mail.processed_by, ["foo@qed-verein.de"]);
+        assert_eq!(mail.processed_by, ["Foo@qed-verein.de"]);
     }
 
     #[test]

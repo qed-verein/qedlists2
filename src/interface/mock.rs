@@ -111,6 +111,9 @@ impl Default for MockMailinglist {
 }
 
 impl Mailinglist for MockMailinglist {
+    fn id(&self) -> String {
+        format!("id-{}", self.address.local_part())
+    }
     fn address(&self) -> MailAddress {
         self.address.clone()
     }

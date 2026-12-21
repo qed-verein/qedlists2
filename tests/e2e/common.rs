@@ -164,7 +164,7 @@ pub async fn create_list(
     kind: &str,
     moderation_state: &str,
     subscriptions: &[Subscription],
-) {
+) -> u64 {
     create_named_list(db, title, kind, moderation_state, None, subscriptions).await
 }
 
@@ -175,7 +175,7 @@ pub async fn create_named_list(
     moderation_state: &str,
     display_name: Option<&str>,
     subscriptions: &[Subscription],
-) {
+) -> u64 {
     let id = sqlx::query(
         "INSERT INTO mailinglists (kind, moderation_state, title, sender_display_name) \
          VALUES (?, ?, ?, ?)",
@@ -203,6 +203,7 @@ pub async fn create_named_list(
         .await
         .unwrap();
     }
+    id
 }
 
 /// Manually creating a mail like dovecot would put it into the maildir

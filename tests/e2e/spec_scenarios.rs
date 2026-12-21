@@ -284,7 +284,7 @@ async fn vorstand_replies_from_the_function_address_to_reply_to() {
 async fn forwards_carry_the_list_headers() {
     let t = token();
     let db = qeddb().await;
-    create_list(
+    let id = create_list(
         &db,
         &t,
         "manual",
@@ -319,7 +319,7 @@ async fn forwards_carry_the_list_headers() {
         ),
         (
             "List-Id",
-            format!("{} <{t}.{LIST_DOMAIN}>", t.to_uppercase()),
+            format!("{} <{id}.{LIST_DOMAIN}>", t.to_uppercase()),
         ),
         ("List-Post", format!("<mailto:{list}>")),
         ("Precedence", "list".into()),
@@ -633,7 +633,7 @@ async fn always_moderated_list_holds_even_allowed_senders() {
 async fn mail_that_already_passed_the_list_is_rejected() {
     let t = token();
     let db = qeddb().await;
-    create_list(
+    let id = create_list(
         &db,
         &t,
         "manual",
@@ -645,7 +645,7 @@ async fn mail_that_already_passed_the_list_is_rejected() {
 
     let subject = format!("Loop {t}");
     let mut mail = Incoming::new("someone@example.org", &t, &subject);
-    mail.extra_headers = format!("X-Qedlists-List: {t}@{LIST_DOMAIN}\n");
+    mail.extra_headers = format!("X-Qedlists-List: {id}.{LIST_DOMAIN}\n");
     qedlists.deliver(&t, &mail);
     let rejected = qedlists.list_folder(&t, "rejected");
     qedlists.wait_for(&[rejected], &subject).await.unwrap();

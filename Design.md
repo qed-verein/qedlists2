@@ -224,7 +224,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 ### `List-*`-Header
 
 - **Code:** `new_headers` (`src/sender/rewrite.rs`)
-- **Was/Wieso:** Damit können Mailprogramme Listenfunktionen anbieten (Hilfe, Austragen, an die Liste antworten) und nach Listen filtern. Die `mailto:`-Links enthalten einen prozent-encodeten Betreff. Die Kennung in `List-Id` ist keine Adresse, sondern hat nach RFC2919 die Form `<label>.<namespace>` (ohne `@`). Wir nehmen den Local Part der Listenadresse als Label und ihre Domain als Namespace, z.B. `<wuerzburg27.lists.qed-verein.de>`.
+- **Was/Wieso:** Damit können Mailprogramme Listenfunktionen anbieten (Hilfe, Austragen, an die Liste antworten) und nach Listen filtern. Die `mailto:`-Links enthalten einen prozent-encodeten Betreff. Die Kennung in `List-Id` ist keine Adresse, sondern hat nach RFC2919 die Form `<label>.<namespace>` (ohne `@`). Die Kennung muss dauerhaft gleich bleiben, auch wenn sich die Adresse der Liste ändert, weil Filter der Empfänger:innen darauf aufbauen. Daher nehmen wir die ID der Liste (`Mailinglist::id`, in der qeddb die Datenbank-ID) als Label und die Domain der Listenadresse als Namespace, z.B. `<42.lists.qed-verein.de>` (`list_marker` in `src/logic/mod.rs`). Der lesbare Teil davor ist weiterhin der Local Part der Adresse in Großbuchstaben.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc2369 (`List-Help`, `List-Subscribe`, `List-Unsubscribe`, `List-Post`, `List-Owner`)
   - https://www.rfc-editor.org/rfc/rfc2919 (`List-Id`)
@@ -245,7 +245,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 ### Loop-Erkennung mit `X-Qedlists-List`
 
 - **Code:** `LIST_MARKER_HEADER` (`src/logic/mod.rs:8`), gesetzt in `src/sender/rewrite.rs`
-- **Was/Wieso:** Jede weitergeleitete Mail wird mit der Liste markiert, über die sie ging. Markierungen früherer Listen bleiben erhalten. Kommt sie zu einer Liste zurück, über die sie schon ging (z.B. wenn eine Liste Mitglied von sich selbst ist, oder A → B → A), wird sie abgelehnt. Mailman macht das Gleiche mit `X-BeenThere`. Die `Delivered-To`-Prüfung von postfix hilft hier nicht, weil wir diesen Header entfernen. Eine gefälschte Markierung kann nur dazu führen, dass die eigene Mail abgelehnt wird.
+- **Was/Wieso:** Jede weitergeleitete Mail wird mit der Liste markiert, über die sie ging. Markierungen früherer Listen bleiben erhalten. Kommt sie zu einer Liste zurück, über die sie schon ging (z.B. wenn eine Liste Mitglied von sich selbst ist, oder A → B → A), wird sie abgelehnt. Als Markierung dient dieselbe Kennung wie in `List-Id` (`<id>.<domain>`, s.o.), verglichen ohne Groß-/Kleinschreibung. Die ID bleibt gleich, wenn sich die Adresse ändert, und die Domain hält Instanzen auseinander, deren Listen dieselben IDs haben (z.B. Test und Produktion). Mailman macht das Gleiche mit `X-BeenThere`. Die `Delivered-To`-Prüfung von postfix hilft hier nicht, weil wir diesen Header entfernen. Eine gefälschte Markierung kann nur dazu führen, dass die eigene Mail abgelehnt wird.
 - **Quellen:**
   - https://www.python.org/pipermail/mailman-users/2016-July/081018.html (`X-BeenThere`)
   - https://cr.yp.to/proto/mailloops.txt
