@@ -27,6 +27,13 @@ impl ListSource for QedListSource {
     }
 }
 
+#[derive(Debug, Default)]
+struct RawSubscriptions {
+    pub receivers: Vec<String>,
+    pub senders: Vec<String>,
+    pub moderators: Vec<String>,
+}
+
 async fn query_mailinglist(
     pool: &MySqlPool,
     name: &str,
@@ -50,9 +57,10 @@ async fn query_mailinglist(
 
     let mut invalid_addresses = vec![];
     let mut check = |raw| sendable_addresses(raw, &mut invalid_addresses);
-    let receivers = check(query_receivers(pool, result.id).await?);
-    let senders = check(query_senders(pool, result.id).await?);
-    let moderators = check(query_moderators(pool, result.id).await?);
+    let subscriptions = query_subscriptions(pool, result.id).await?;
+    let receivers = check(subscriptions.receivers);
+    let senders = check(subscriptions.senders);
+    let moderators = check(subscriptions.moderators);
 
     let list = QEDMailinglist {
         id: result.id,
@@ -92,40 +100,34 @@ fn sendable_addresses(raw: Vec<String>, invalid: &mut Vec<UnsendableAddress>) ->
     result
 }
 
-async fn query_receivers(pool: &MySqlPool, id: i64) -> Result<Vec<String>, sqlx::error::Error> {
-    let result = sqlx::query!(
-        "SELECT email_address FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ? AND as_receiver = 1",
+async fn query_subscriptions(
+    pool: &MySqlPool,
+    id: i64,
+) -> Result<RawSubscriptions, sqlx::error::Error> {
+    let rows = sqlx::query!(
+        "SELECT email_address, as_sender, as_receiver, as_moderator FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ?",
         id
-    ).fetch_all(pool).await?;
+    )
+    .fetch_all(pool)
+    .await?;
 
-    Ok(result
-        .into_iter()
-        .filter_map(|it| it.email_address)
-        .collect())
-}
+    let mut result: RawSubscriptions = Default::default();
 
-async fn query_senders(pool: &MySqlPool, id: i64) -> Result<Vec<String>, sqlx::error::Error> {
-    let result = sqlx::query!(
-        "SELECT email_address FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ? AND as_sender = 1",
-        id
-    ).fetch_all(pool).await?;
-
-    Ok(result
-        .into_iter()
-        .filter_map(|it| it.email_address)
-        .collect())
-}
-
-async fn query_moderators(pool: &MySqlPool, id: i64) -> Result<Vec<String>, sqlx::error::Error> {
-    let result = sqlx::query!(
-        "SELECT email_address FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ? AND as_moderator = 1",
-        id
-    ).fetch_all(pool).await?;
-
-    Ok(result
-        .into_iter()
-        .filter_map(|it| it.email_address)
-        .collect())
+    for row in rows {
+        let Some(address) = row.email_address else {
+            continue;
+        };
+        if row.as_sender == Some(1) {
+            result.senders.push(address.clone());
+        }
+        if row.as_moderator == Some(1) {
+            result.moderators.push(address.clone());
+        }
+        if row.as_receiver == Some(1) {
+            result.receivers.push(address);
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
