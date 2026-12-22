@@ -654,6 +654,31 @@ async fn mail_that_already_passed_the_list_is_rejected() {
 }
 
 #[tokio::test]
+async fn mail_with_two_from_headers_is_rejected() {
+    let t = token();
+    let alice = address("alice", &t);
+    let db = qeddb().await;
+    create_list(
+        &db,
+        &t,
+        "exchange",
+        "unknown_senders",
+        &[Subscription::new(&alice).sender().receiver()],
+    )
+    .await;
+    let mut qedlists = Qedlists::start(&t, &[&t]);
+
+    // rspamd and we might read different ones, so this is rejected
+    let subject = format!("Two From {t}");
+    let mut mail = Incoming::new("me@attacker.example.org", &t, &subject);
+    mail.extra_headers = format!("From: {alice}\n");
+    qedlists.deliver(&t, &mail);
+    let rejected = qedlists.list_folder(&t, "rejected");
+    qedlists.wait_for(&[rejected], &subject).await.unwrap();
+    qedlists.assert_no_mail("alice", &subject).await;
+}
+
+#[tokio::test]
 async fn reply_goes_to_from_if_reply_to_has_several_addresses() {
     let t = token();
     let ext = address("ext", &t);

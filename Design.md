@@ -106,10 +106,10 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
   - https://manpages.debian.org/testing/postfix/smtp.8.en.html (`lmtp_destination_recipient_limit`)
   - `test_setup/postfix/main.cf:20` (`lmtp_destination_recipient_limit = 1`)
 
-### Mails mit mehreren `From`-Adressen werden abgelehnt
+### Mails mit mehreren `From`-Adressen oder -Headern werden abgelehnt
 
-- **Code:** `ProcessingError::MultipleFrom` (`src/logic/mod.rs:181`)
-- **Was/Wieso:** RFC 5322 erlaubt mehrere Autor:innen in `From`, dann gibt es aber keine:n eindeutige:n Absender:in, dem man die Mail zuordnen oder den man prüfen kann. DMARC überlässt solche Mails dem Ermessen des/der Empfängers:in, und sie sind ein typischer Spoofing-Trick.
+- **Code:** `ProcessingError::MultipleFrom` (`IncomingMail::parse`, `src/logic/mod.rs`)
+- **Was/Wieso:** RFC 5322 erlaubt mehrere Autor:innen in `From`, dann gibt es aber keine:n eindeutige:n Absender:in, dem man die Mail zuordnen oder den man prüfen kann. DMARC überlässt solche Mails dem Ermessen des/der Empfängers:in, und sie sind ein typischer Spoofing-Trick. Mehr als einen `From`-Header erlaubt RFC 5322 gar nicht. Mit zwei Headern könnten rspamd und wir verschiedene prüfen: `mail-parser` liest den letzten. Dann könnte z.B. der erste (von einer Domain der Angreifer:in) DMARC bestehen, und wir würden den zweiten (die Adresse einer Orga) als authentifiziert ansehen.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5322 (Abschnitt 3.6.2)
   - https://www.rfc-editor.org/rfc/rfc7489 (Abschnitt 6.6.1)

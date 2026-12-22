@@ -109,7 +109,7 @@ pub enum NotAccepted {
 pub enum ProcessingError {
     #[error("Missing or invalid From header")]
     MissingFrom,
-    #[error("Multiple from header entries")]
+    #[error("Multiple From headers or addresses")]
     MultipleFrom,
     #[error("Missing or invalid Return-Path header (envelope sender)")]
     MissingEnvelopeFrom,
@@ -179,6 +179,11 @@ impl IncomingMail {
     /// topmost `Return-Path` and `Delivered-To` are the ones dovecot added.
     pub fn parse(message: &Message) -> Result<Self, ProcessingError> {
         let headers = message.headers();
+        // Only one `From` header is allowed (RFC 5322). Several could confuse
+        // some checks, so we reject them out of hand.
+        if headers.all(HeaderName::From).count() > 1 {
+            return Err(ProcessingError::MultipleFrom);
+        }
         // Counted before parsing, so an invalid second author is not ignored.
         let mut from_iter = headers
             .from()
@@ -982,6 +987,11 @@ Hi\n";
         );
         assert_eq!(
             parse(b"Return-Path: <a@b.c>\nDelivered-To: l@b.c\nFrom: a@b.c, d@e.f\n\nx"),
+            Err(ProcessingError::MultipleFrom)
+        );
+        // rspamd and we might read different ones
+        assert_eq!(
+            parse(b"Return-Path: <a@b.c>\nDelivered-To: l@b.c\nFrom: a@b.c\nFrom: d@e.f\n\nx"),
             Err(ProcessingError::MultipleFrom)
         );
         assert_eq!(
