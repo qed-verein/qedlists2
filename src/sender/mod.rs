@@ -126,8 +126,17 @@ fn raw_header(name: &str, value: &str) -> Result<HeaderValue, SendError> {
     Ok(HeaderValue::new(name, value.to_string()))
 }
 
-/// Our mail library is stricter than [`MailAddress`], so an address that
-/// parses can still be one we cannot send to.
+/// Whether `address` is already in `addresses`, ignoring case like
+/// [`MailAddress`] does.
+fn contains_address(addresses: &[Address], address: &Address) -> bool {
+    let text = |address: &Address| -> String { address.to_string() };
+    addresses
+        .iter()
+        .any(|known| text(known).eq_ignore_ascii_case(&text(address)))
+}
+
+/// Our mail library is stricter than [`MailAddress::new`], so an address
+/// that parses can still be one we cannot send to.
 pub fn check_sendable(address: &MailAddress) -> Result<(), String> {
     to_address(address).map(|_| ()).map_err(|e| e.to_string())
 }
@@ -142,7 +151,7 @@ fn valid_addresses<'a>(
     let mut skipped = vec![];
     for address in addresses {
         match to_address(address) {
-            Ok(converted) if !result.contains(&converted) => result.push(converted),
+            Ok(converted) if !contains_address(&result, &converted) => result.push(converted),
             Ok(_) => {}
             Err(e) => {
                 warn!("Skipping invalid recipient {address}: {e}");
@@ -160,8 +169,12 @@ fn valid_mailboxes<'a>(
     let mut result: Vec<lettre::message::Mailbox> = vec![];
     for address in addresses {
         match to_mailbox(address) {
-            Ok(mailbox) if !result.iter().any(|m| m.email == mailbox.email) => result.push(mailbox),
-            Ok(_) => {}
+            Ok(mailbox) => {
+                let known: Vec<Address> = result.iter().map(|m| m.email.clone()).collect();
+                if !contains_address(&known, &mailbox.email) {
+                    result.push(mailbox)
+                }
+            }
             Err(e) => warn!("Skipping invalid recipient {address}: {e}"),
         }
     }
@@ -178,6 +191,7 @@ mod tests {
             MailAddress::new("a@example.org").unwrap(),
             MailAddress::new("not..valid@example.org").unwrap(),
             MailAddress::new("a@example.org").unwrap(),
+            MailAddress::new("A@Example.org").unwrap(),
             MailAddress::new("b@example.org").unwrap(),
         ];
         let (valid, skipped) = valid_addresses(addresses.iter());
