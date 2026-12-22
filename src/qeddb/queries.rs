@@ -51,9 +51,14 @@ async fn query_mailinglist(
 
     let kind = result.kind;
 
-    let displayname = result.sender_display_name.unwrap_or_else(|| name.into());
-
     let (address, from_address) = list_addresses(kind, name, domains)?;
+
+    // The `-teilis` list sends from the orgas list, so without a name of its
+    // own it is shown as that list and not as `-teilis`.
+    let displayname = result.sender_display_name.unwrap_or_else(|| match kind {
+        Kind::Participants => from_address.local_part().to_string(),
+        _ => name.into(),
+    });
 
     let mut invalid_addresses = vec![];
     let mut check = |raw| sendable_addresses(raw, &mut invalid_addresses);

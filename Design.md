@@ -18,7 +18,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 ### "Name via Liste" als Displayname
 
 - **Code:** `QEDMailinglist::displayname` (`src/qeddb/mailinglist.rs`)
-- **Was/Wieso:** Wir wollen, dass klar sichtbar ist, von wem die E-Mail kommt, auch wenn wir den `From`-Header umschreiben müssen. Das ist dasselbe Format, das Mailman benutzt, wenn es `From` wegen DMARC umschreibt.
+- **Was/Wieso:** Wir wollen, dass klar sichtbar ist, von wem die E-Mail kommt, auch wenn wir den `From`-Header umschreiben müssen. Das ist dasselbe Format, das Mailman benutzt, wenn es `From` wegen DMARC umschreibt. Der Name der Liste kommt aus `sender_display_name` in der qeddb, sonst ist es der Titel. Nur eine `-teilis`-Liste ohne eigenen Namen heißt wie die Orga-Liste (`wuerzburg27-orgas`), weil sie von deren Adresse aus sendet (`query_mailinglist` in `src/qeddb/queries.rs`).
 - **Quellen:**
   - https://wiki.list.org/DEV/DMARC
   - https://mail.python.org/archives/list/mailman-developers@python.org/thread/L6MTNU7KQADOTRMGDWO6EOFNYZAAFGZY
