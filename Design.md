@@ -25,8 +25,8 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### `X-Original-From`
 
-- **Code:** `src/sender/rewrite.rs:103`
-- **Was/Wieso:** Wir wollen den originalen `From`-Header für Nachverfolgbarkeit irgendwo verbatim stehen habe. Dieser Header ist nicht standardisiert, aber eine bei Mailinglistenprogrammen übliche Stelle dafür. Wir entfernen ein eventuell bestehendes `X-Original-From`, um Verwirrung zu vermeiden. Es gibt Bestrebungen, das zu standardisierten, allerdings bleiben wir mal bei einem `X-*`-Header solange das nicht klar ist.
+- **Code:** `XOriginalFrom` (`src/sender/rewrite.rs`)
+- **Was/Wieso:** Wir wollen den originalen `From`-Header für Nachverfolgbarkeit irgendwo verbatim stehen habe. Dieser Header ist nicht standardisiert, aber eine bei Mailinglistenprogrammen übliche Stelle dafür. Wir entfernen ein eventuell bestehendes `X-Original-From`, um Verwirrung zu vermeiden. Es gibt Bestrebungen, das zu standardisierten, allerdings bleiben wir mal bei einem `X-*`-Header solange das nicht klar ist. Der Header wird wie `From` als Adress-Header encodet: `lettre` encodet ihm unbekannte Header als freien Text, und dann verschlucken die Encoded Words bei Namen mit Umlauten und Anführungszeichen die Anführungszeichen (`=?utf-8?b?IkrDtnJn?= \"J\" …`), sodass Programme, die den Header als Adresse lesen, Unsinn anzeigen.
 - **Quellen:**
   - https://wiki.ietf.org/group/dmarc/XOriginalFrom
   - https://www.ietf.org/archive/id/draft-vesely-dmarc-mlm-transform-09.html

@@ -1,7 +1,7 @@
 use crate::interface::MailAddress;
 use crate::logic::{Forward, LIST_MARKER_HEADER};
 use lettre::address::Address;
-use lettre::message::header::{self, HeaderName, HeaderValue, Headers};
+use lettre::message::header::{self, Header, HeaderName, HeaderValue, Headers};
 use lettre::message::{Mailbox, Mailboxes};
 
 #[derive(Debug, thiserror::Error)]
@@ -100,6 +100,7 @@ fn new_headers(list: &ListInfo, forward: &Forward) -> Result<Headers, RewriteErr
     if !forward.reply_to.is_empty() {
         headers.set(header::ReplyTo::from(to_mailboxes(&forward.reply_to)?));
     }
+    headers.set(XOriginalFrom(to_mailbox(&forward.x_original_from)?));
 
     let mut raw = |name: &str, value: String| -> Result<(), RewriteError> {
         headers.insert_raw(HeaderValue::new(
@@ -111,10 +112,6 @@ fn new_headers(list: &ListInfo, forward: &Forward) -> Result<Headers, RewriteErr
     let list_address = list.address.address();
     let owner = list.owner.address();
     let to_owner = |subject: &str| format!("<mailto:{owner}?subject={}>", mailto_encode(subject));
-    raw(
-        "X-Original-From",
-        to_mailbox(&forward.x_original_from)?.to_string(),
-    )?;
     raw(LIST_MARKER_HEADER, list.marker.clone())?;
     raw("List-Owner", format!("<mailto:{owner}>"))?;
     raw("List-Help", to_owner(&list.help_subject))?;
@@ -132,6 +129,39 @@ fn new_headers(list: &ListInfo, forward: &Forward) -> Result<Headers, RewriteErr
     raw("Precedence", "list".into())?;
     raw("X-Auto-Response-Suppress", "All".into())?;
     Ok(headers)
+}
+
+/// The `X-Original-From` header, encoded like `From` so it can be read as an
+/// address. Our mail library encodes headers it does not know as free text,
+/// which breaks quoted display names with non-ASCII characters (the encoded
+/// words swallow the quotes).
+#[derive(Debug, Clone)]
+struct XOriginalFrom(Mailbox);
+
+impl Header for XOriginalFrom {
+    fn name() -> HeaderName {
+        HeaderName::new_from_ascii_str("X-Original-From")
+    }
+
+    fn parse(s: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(Self(s.parse()?))
+    }
+
+    fn display(&self) -> HeaderValue {
+        // The library keeps its address encoder private, so this borrows the
+        // one of `Sender`, another single address header.
+        let mut headers = Headers::new();
+        headers.set(header::Sender::from(self.0.clone()));
+        let rendered = headers.to_string();
+        // A header name cannot contain a colon, so this splits off `Sender`.
+        let encoded = rendered
+            .split_once(':')
+            .map_or("", |(_, value)| value)
+            .trim_start_matches(' ')
+            .trim_end_matches("\r\n");
+        // Encoded above, which is what makes this "dangerous" call safe.
+        HeaderValue::dangerous_new_pre_encoded(Self::name(), self.0.to_string(), encoded.into())
+    }
 }
 
 /// Splits a raw mail into the header lines and the body (starting after the empty line).
@@ -304,6 +334,7 @@ Hallo\nWelt\n.\n";
 
         let original_from = headers.get("X-Original-From").unwrap();
         assert!(String::from_utf8_lossy(original_from.raw_value()).contains("joerg@example.org"));
+        assert_eq!(headers.all("X-Original-From").count(), 1);
         assert!(
             text.contains("List-Id: WUERZBURG27 <id-wuerzburg27.lists.qed-verein.de>\r\n"),
             "{text:?}"
@@ -324,6 +355,29 @@ Hallo\nWelt\n.\n";
         let from = message.headers().from().unwrap().first().unwrap();
         assert_eq!(from.name(), Some(name));
         assert_eq!(message.headers().from().unwrap().mailboxes().count(), 1);
+    }
+
+    #[test]
+    fn original_from_survives_special_characters() {
+        let mut forward = forward();
+        let name = "Jörg \"J\" Müller, Dr. (sehr wichtig)";
+        forward.x_original_from = addr(Some(name), "joerg@example.org");
+        let mail = [&b"X-Original-From: forged@example.org\n"[..], MAIL].concat();
+        let out = rewrite(&mail, &list(), &forward).unwrap();
+        assert!(out.is_ascii(), "{:?}", String::from_utf8_lossy(&out));
+        let message = MessageParser::new().parse(&out).unwrap();
+        assert_eq!(message.headers().all("X-Original-From").count(), 1);
+        // Read as an address header, like `From`.
+        let value = message
+            .headers()
+            .get("X-Original-From")
+            .unwrap()
+            .raw_value();
+        let raw = [b"From:", value, b"\r\n\r\n"].concat();
+        let parsed = MessageParser::new().parse(&raw).unwrap();
+        let original = parsed.headers().from().unwrap().first().unwrap();
+        assert_eq!(original.name(), Some(name));
+        assert_eq!(original.address(), Some("joerg@example.org"));
     }
 
     #[test]
