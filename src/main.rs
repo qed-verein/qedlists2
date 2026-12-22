@@ -7,7 +7,7 @@ use qedlists2::qeddb::QedListSource;
 use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains};
 use qedlists2::qeddb::notification::QedNotificationTexts;
 use qedlists2::retry::RetryConfig;
-use qedlists2::sender::{Sender, TransportConfig};
+use qedlists2::sender::Sender;
 use qedlists2::state::State;
 use qedlists2::watcher::MaildirWatcher;
 use serde::Deserialize;
@@ -45,11 +45,7 @@ struct Settings {
     /// reported addresses (default: state.sqlite)
     #[arg(long)]
     state_db: Option<PathBuf>,
-    /// How mails are sent (default: smtp)
-    #[arg(long, value_enum)]
-    transport: Option<TransportKind>,
-    /// Smtp server used for sending if `transport` is `smtp`
-    /// (default: smtp://localhost:25)
+    /// Smtp server used for sending (default: smtp://localhost:25)
     #[arg(long)]
     smtp_url: Option<String>,
     /// Envelope sender and contact in the `List-*` headers (default: webmaster@<domain>)
@@ -84,7 +80,6 @@ impl Settings {
             maildir: self.maildir.or(fallback.maildir),
             database_url: self.database_url.or(fallback.database_url),
             state_db: self.state_db.or(fallback.state_db),
-            transport: self.transport.or(fallback.transport),
             smtp_url: self.smtp_url.or(fallback.smtp_url),
             owner_address: self.owner_address.or(fallback.owner_address),
             domain: self.domain.or(fallback.domain),
@@ -110,27 +105,6 @@ impl Settings {
             max_age: self.retry_max_age_hours.map_or(default.max_age, |hours| {
                 Duration::from_secs(hours.saturating_mul(60 * 60))
             }),
-        }
-    }
-}
-
-#[derive(Deserialize, clap::ValueEnum, Default, Debug, Clone, Copy)]
-#[serde(rename_all = "lowercase")]
-enum TransportKind {
-    /// Pipe mails to the local `sendmail` binary
-    Sendmail,
-    /// Send mails to the server given by `smtp_url`
-    #[default]
-    Smtp,
-}
-
-impl TransportKind {
-    fn into_config(self, smtp_url: Option<String>) -> TransportConfig {
-        match self {
-            TransportKind::Sendmail => TransportConfig::Sendmail,
-            TransportKind::Smtp => {
-                TransportConfig::Smtp(smtp_url.unwrap_or_else(|| DEFAULT_SMTP_URL.to_string()))
-            }
         }
     }
 }
@@ -184,10 +158,9 @@ async fn main() -> Result<()> {
         None => format!("webmaster@{}", domains.domain),
     };
     let owner = MailAddress::new(&owner).wrap_err("Invalid owner_address")?;
-    let transport = settings
-        .transport
-        .unwrap_or_default()
-        .into_config(settings.smtp_url);
+    let smtp_url = settings
+        .smtp_url
+        .unwrap_or_else(|| DEFAULT_SMTP_URL.to_string());
 
     let pool = sqlx::MySqlPool::connect(&database_url)
         .await
@@ -195,7 +168,7 @@ async fn main() -> Result<()> {
     let state = State::open(settings.state_db.unwrap_or("state.sqlite".into()), retry)
         .await
         .wrap_err("Could not open the state database")?;
-    let sender = Arc::new(Sender::new(owner, transport).wrap_err("Invalid smtp_url")?);
+    let sender = Arc::new(Sender::new(owner, &smtp_url).wrap_err("Invalid smtp_url")?);
     let notifier = MailNotifier::new(sender.clone(), QedNotificationTexts);
 
     let (event_sender, events) = channel(64);

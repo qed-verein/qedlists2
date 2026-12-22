@@ -17,10 +17,7 @@ database_url = "mysql://user:password@localhost/qeddb"
 # waiting for a retry and invalid addresses that were already reported.
 # state_db = "state.sqlite"
 
-# How mails are sent: "smtp" (to `smtp_url`) or "sendmail" (local binary).
-# transport = "smtp"
-
-# SMTP server used for sending, if `transport` is "smtp".
+# SMTP server used for sending.
 # Use `smtps://` for TLS, or `smtp://...?tls=required` for STARTTLS.
 # smtp_url = "smtp://localhost:25"
 

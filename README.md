@@ -11,8 +11,7 @@ Per Kommandozeile oder `config.toml` (Kommandozeile gewinnt, eine andere Datei m
 | `maildir`                | (Pflicht)             | Ordner mit den Mailboxen der Listen, erwartet `<maildir>/<Titel der Liste>/new`                                                       |
 | `database_url`           | `$DATABASE_URL`       | qeddb (MySQL)                                                                                                                         |
 | `state_db`               | `state.sqlite`        | sqlite-Datei für unseren Zustand: Originale, auf die geantwortet werden kann, ausstehende Wiederholungen und schon gemeldete Adressen |
-| `transport`              | `smtp`                | Versandweg: `smtp` (an `smtp_url`) oder `sendmail` (lokales Binary)                                                                   |
-| `smtp_url`               | `smtp://localhost:25` | SMTP-Server zum Versenden, falls `transport = "smtp"`                                                                                 |
+| `smtp_url`               | `smtp://localhost:25` | SMTP-Server zum Versenden                                                                                                             |
 | `owner_address`          | `webmaster@<domain>`  | Envelope-Sender und Kontakt in den `List-*`-Headern                                                                                   |
 | `domain`                 | `qed-verein.de`       | Domain der Funktionsadressen (`vorstand@<domain>`)                                                                                    |
 | `list_domain`            | `lists.<domain>`      | Domain, auf der die Listen Mails empfangen                                                                                            |

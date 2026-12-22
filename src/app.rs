@@ -259,7 +259,6 @@ mod tests {
     use crate::interface::{LoadedList, MailAddress};
     use crate::notify::RecordingNotifier;
     use crate::retry::RetryConfig;
-    use crate::sender::TransportConfig;
     use crate::watcher::MaildirWatcher;
     use std::sync::Mutex;
     use tokio::sync::mpsc::channel;
@@ -299,8 +298,7 @@ mod tests {
         let (_, folders) = MaildirWatcher::new(maildir.clone(), events).unwrap();
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
         // nothing listens on port 1, these tests must not send anything
-        let transport = TransportConfig::Smtp("smtp://127.0.0.1:1".into());
-        let sender = Arc::new(Sender::new(owner, transport).unwrap());
+        let sender = Arc::new(Sender::new(owner, "smtp://127.0.0.1:1").unwrap());
         let state = State::open(dir.join("state.sqlite"), RetryConfig::default())
             .await
             .unwrap();

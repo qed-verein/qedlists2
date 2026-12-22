@@ -4,8 +4,6 @@ use crate::interface::{InvalidAddress, MailAddress, Mailinglist};
 use crate::logic::{Action, Forward, Forwarder, IncomingMail, NotAccepted};
 use crate::notify::{Notification, Notifier, notify_or_log};
 use crate::scanner::{self, MailFolder};
-#[cfg(test)]
-use crate::sender::TransportConfig;
 use crate::sender::{CONTROL_HEADER, SendError, Sender};
 use mail_parser::{HeaderName, MessageParser};
 use std::path::Path;
@@ -328,8 +326,7 @@ mod tests {
             .unwrap();
         let (port, sent) = fake_smtp().await;
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
-        let transport = TransportConfig::Smtp(format!("smtp://127.0.0.1:{port}"));
-        let sender = Sender::new(owner, transport).unwrap();
+        let sender = Sender::new(owner, &format!("smtp://127.0.0.1:{port}")).unwrap();
         Setup {
             mailbox,
             store,
@@ -624,8 +621,7 @@ Authentication-Results: mx; dmarc=pass\nFrom: t1@qed-verein.de\n{CONTROL_HEADER}
         let s = setup("smtp-down").await;
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
         // nothing listens on port 1
-        let transport = TransportConfig::Smtp("smtp://127.0.0.1:1".to_string());
-        let sender = Sender::new(owner, transport).unwrap();
+        let sender = Sender::new(owner, "smtp://127.0.0.1:1").unwrap();
         let list = MockMailinglist::vorstand();
         let path = deliver(
             &s.mailbox,

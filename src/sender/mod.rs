@@ -3,11 +3,10 @@ mod rewrite;
 use crate::interface::{MailAddress, Mailinglist};
 use crate::logic::{Forward, list_marker};
 use crate::sender::rewrite::to_mailbox;
-use lettre::address::{Address, Envelope};
+use lettre::address::Address;
 use lettre::message::header::{ContentType, HeaderName, HeaderValue};
-use lettre::transport::sendmail::Error as SendmailError;
 use lettre::transport::smtp::Error as SmtpError;
-use lettre::{AsyncSendmailTransport, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use rewrite::{ListInfo, RewriteError, rewrite, to_address};
 use tracing::warn;
 
@@ -25,8 +24,6 @@ pub enum SendError {
     NoRecipients,
     #[error("SMTP error: {0}")]
     Smtp(#[from] SmtpError),
-    #[error("Sendmail error: {0}")]
-    Sendmail(#[from] SendmailError),
 }
 
 impl SendError {
@@ -35,61 +32,22 @@ impl SendError {
         match self {
             SendError::Rewrite(_) | SendError::Envelope(_) | SendError::NoRecipients => true,
             SendError::Smtp(e) => e.is_permanent(),
-            // Sendmail doesn't allow us to differentiate here
-            SendError::Sendmail(_) => false,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum TransportConfig {
-    Sendmail,
-    Smtp(String),
-}
-
-enum Transport {
-    Sendmail(AsyncSendmailTransport<Tokio1Executor>),
-    Smtp(AsyncSmtpTransport<Tokio1Executor>),
-}
-
-impl Transport {
-    async fn send(&self, message: lettre::Message) -> Result<(), SendError> {
-        match self {
-            Transport::Sendmail(trp) => trp.send(message).await.map_err(SendError::Sendmail),
-            Transport::Smtp(trp) => trp.send(message).await.map_err(SendError::Smtp).map(|_| ()),
-        }
-    }
-    async fn send_raw(&self, envelope: &Envelope, email: &[u8]) -> Result<(), SendError> {
-        match self {
-            Transport::Sendmail(trp) => trp
-                .send_raw(envelope, email)
-                .await
-                .map_err(SendError::Sendmail),
-            Transport::Smtp(trp) => trp
-                .send_raw(envelope, email)
-                .await
-                .map_err(SendError::Smtp)
-                .map(|_| ()),
         }
     }
 }
 
 pub struct Sender {
-    transport: Transport,
+    transport: AsyncSmtpTransport<Tokio1Executor>,
     /// Used as envelope sender and in the `List-*` headers.
     owner: MailAddress,
 }
 
 impl Sender {
-    pub fn new(owner: MailAddress, transport_config: TransportConfig) -> Result<Self, SmtpError> {
-        let transport = match transport_config {
-            TransportConfig::Sendmail => Transport::Sendmail(AsyncSendmailTransport::new()),
-            TransportConfig::Smtp(url) => Transport::Smtp(
-                AsyncSmtpTransport::<Tokio1Executor>::from_url(&url)?
-                    .allow_partial_recipients(true)
-                    .build(),
-            ),
-        };
+    /// `smtp_url` as accepted by [`AsyncSmtpTransport::from_url`].
+    pub fn new(owner: MailAddress, smtp_url: &str) -> Result<Self, SmtpError> {
+        let transport = AsyncSmtpTransport::<Tokio1Executor>::from_url(smtp_url)?
+            .allow_partial_recipients(true)
+            .build();
         Ok(Self { transport, owner })
     }
 
