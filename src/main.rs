@@ -182,7 +182,11 @@ async fn main() -> Result<()> {
         .wrap_err_with(|| format!("Could not watch {maildir:?}"))?;
     tokio::spawn(watcher.run());
 
-    let source = QedListSource { pool, domains };
+    let source = QedListSource {
+        pool,
+        domains,
+        sendable: qedlists2::sender::check_sendable,
+    };
     if settings.authserv_id.is_none() {
         tracing::warn!(
             "No authserv_id configured: the topmost Authentication-Results header is trusted, whoever wrote it"
