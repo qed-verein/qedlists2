@@ -308,6 +308,11 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc3834 (`Auto-Submitted`)
 
+### Eine Mail nach der anderen
+
+- **Code:** `App::run` und `App::scan` (`src/app.rs`)
+- **Was/Wieso:** Alle Listen werden in einem Task bearbeitet, eine Mail nach der anderen. Das hält die Logik einfach (keine gleichzeitigen Zugriffe auf Zustand und Mailboxen) und reicht für die Mailmengen des QED bei weitem. Der Preis: Hängt der SMTP-Server, warten alle Listen, bis `lettre` die Verbindung aufgibt. Danach greifen die Wiederholungen mit wachsendem Abstand (s.o.), sodass ein ausgefallener Server nicht jede Minute alle Mails aufhält.
+
 ### Vom SMTP-Server abgelehnte Empfänger:innen werden zu Bounces
 
 - **Code:** `allow_partial_recipients` in `Sender::new` (`src/sender/mod.rs`), `test_setup/postfix/main.cf`
