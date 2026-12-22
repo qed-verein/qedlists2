@@ -6,6 +6,7 @@ use crate::notify::{Notification, Notifier, notify_or_log};
 use crate::scanner::{self, MailFolder};
 use crate::sender::{CONTROL_HEADER, SendError, Sender};
 use mail_parser::{HeaderName, MessageParser};
+use std::fmt::Display;
 use std::path::Path;
 use tracing::{error, warn};
 
@@ -47,9 +48,10 @@ impl HandleError {
     }
 }
 
+/// Moves the mail to `failed` and notifies about it.
 pub async fn give_up(
     path: &Path,
-    reason: &HandleError,
+    reason: &dyn Display,
     notifier: &impl Notifier,
 ) -> std::io::Result<Outcome> {
     error!("Giving up on {path:?}: {reason}");

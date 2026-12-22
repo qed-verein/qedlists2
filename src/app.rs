@@ -1,5 +1,5 @@
 use crate::handler::{give_up, handle_mail};
-use crate::interface::{ListSource, Lookup, UnsendableAddress};
+use crate::interface::{ListSource, LoadedList, Lookup, UnsendableAddress};
 use crate::logic::check_list;
 use crate::notify::{Notification, Notifier, notify_or_log};
 use crate::retry;
@@ -101,14 +101,7 @@ impl<S: ListSource, N: Notifier> App<S, N> {
                 return;
             }
             Ok(Lookup::Invalid(reason)) => {
-                if self.reported_lists.insert(name.to_string()) {
-                    warn!("Ignoring mailbox {name} for now: {reason}");
-                    let notification = Notification::InvalidList {
-                        mailbox: name.to_string(),
-                        reason,
-                    };
-                    notify_or_log(&self.notifier, notification).await;
-                }
+                self.report_invalid_list(name, reason).await;
                 return;
             }
             Err(e) => {
@@ -144,49 +137,93 @@ impl<S: ListSource, N: Notifier> App<S, N> {
         })
     }
 
-    async fn scan(&self, id: usize) {
-        let mailbox = &self.mailboxes[id];
-        let paths = match scanner::scan(&mailbox.new).await {
+    /// Reports a list that cannot be loaded, once per start of the program.
+    async fn report_invalid_list(&mut self, name: &str, reason: String) {
+        if self.reported_lists.insert(name.to_string()) {
+            warn!("Not handling mailbox {name} for now: {reason}");
+            let notification = Notification::InvalidList {
+                mailbox: name.to_string(),
+                reason,
+            };
+            notify_or_log(&self.notifier, notification).await;
+        }
+    }
+
+    async fn scan(&mut self, id: usize) {
+        let (name, new) = {
+            let mailbox = &self.mailboxes[id];
+            (mailbox.name.clone(), mailbox.new.clone())
+        };
+        let paths = match scanner::scan(&new).await {
             Ok(paths) => paths,
             Err(e) => {
-                error!("Could not scan {:?}: {e}", mailbox.new);
+                error!("Could not scan {new:?}: {e}");
                 return;
             }
         };
         let now = SystemTime::now();
-        let retries = &self.state.retries;
         // Without the retry state, trying everything again could hammer a
         // server that is down, so the mails rather wait.
-        let paths = match retries.due(&mailbox.new, paths, now).await {
+        let paths = match self.state.retries.due(&new, paths, now).await {
             Ok(paths) => paths,
             Err(e) => {
-                error!("Could not read retries for {:?}: {e}", mailbox.new);
+                error!("Could not read retries for {new:?}: {e}");
                 return;
             }
         };
         if paths.is_empty() {
             return;
         }
-        let loaded = match self.lookup(&mailbox.name).await {
-            Ok(Lookup::Found(loaded)) => loaded,
-            Ok(Lookup::Missing) => {
-                error!("The list of mailbox {} is gone", mailbox.name);
+        // A list that disappears or breaks after it was registered: its mails
+        // wait for it to be fixed, but not forever.
+        let unusable = match self.lookup(&name).await {
+            Ok(Lookup::Found(loaded)) => {
+                self.reported_lists.remove(&name);
+                self.handle_all(&name, &new, &loaded, paths, now).await;
                 return;
             }
-            Ok(Lookup::Invalid(reason)) => {
-                error!("The list of mailbox {} is invalid: {reason}", mailbox.name);
-                return;
-            }
+            Ok(Lookup::Missing) => "The list of this mailbox no longer exists".to_string(),
+            Ok(Lookup::Invalid(reason)) => reason,
             Err(e) => {
-                error!(
-                    "Could not look up the list of mailbox {}: {e}",
-                    mailbox.name
-                );
+                error!("Could not look up the list of mailbox {name}: {e}");
                 return;
             }
         };
+        self.report_invalid_list(&name, unusable.clone()).await;
+        for path in paths {
+            if self.is_expired(&path, now).await {
+                self.give_up(&path, &unusable).await;
+            }
+        }
+    }
+
+    /// Whether `path` has waited in `new` for too long, see [`retry::arrival`].
+    async fn is_expired(&self, path: &Path, now: SystemTime) -> bool {
+        tokio::fs::metadata(path).await.is_ok_and(|metadata| {
+            self.state
+                .retries
+                .is_expired(retry::arrival(&metadata), now)
+        })
+    }
+
+    async fn give_up(&self, path: &Path, reason: &dyn std::fmt::Display) {
+        match give_up(path, reason, &self.notifier).await {
+            Ok(_) => self.forget_retry(path).await,
+            Err(io) => error!("Could not move {path:?} to failed: {io}"),
+        }
+    }
+
+    async fn handle_all(
+        &self,
+        name: &str,
+        new: &Path,
+        loaded: &LoadedList<S::List>,
+        paths: Vec<PathBuf>,
+        now: SystemTime,
+    ) {
+        let retries = &self.state.retries;
         for invalid in &loaded.invalid_addresses {
-            self.report_invalid(&mailbox.name, invalid).await;
+            self.report_invalid(name, invalid).await;
         }
         for path in paths {
             let handled = handle_mail(
@@ -203,16 +240,10 @@ impl<S: ListSource, N: Notifier> App<S, N> {
                     info!("Handled {path:?}: {outcome:?}");
                 }
                 Err(e) => {
-                    let received = tokio::fs::metadata(&path)
-                        .await
-                        .map(|metadata| retry::arrival(&metadata));
-                    if received.is_ok_and(|received| retries.is_expired(received, now)) {
-                        match give_up(&path, &e, &self.notifier).await {
-                            Ok(_) => self.forget_retry(&path).await,
-                            Err(io) => error!("Could not move {path:?} to failed: {io}"),
-                        }
+                    if self.is_expired(&path, now).await {
+                        self.give_up(&path, &e).await;
                     } else {
-                        match retries.failed(&mailbox.new, &path, now).await {
+                        match retries.failed(new, &path, now).await {
                             Ok(delay) => {
                                 error!("Could not handle {path:?}, will retry in {delay:?}: {e}")
                             }
@@ -303,6 +334,10 @@ mod tests {
     }
 
     async fn app(name: &str) -> App<FakeSource, RecordingNotifier> {
+        app_with(name, RetryConfig::default()).await
+    }
+
+    async fn app_with(name: &str, retry: RetryConfig) -> App<FakeSource, RecordingNotifier> {
         let dir = std::env::temp_dir().join(format!("qedlists2-app-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let maildir = dir.join("maildir");
@@ -312,9 +347,7 @@ mod tests {
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
         // nothing listens on port 1, these tests must not send anything
         let sender = Arc::new(Sender::new(owner, "smtp://127.0.0.1:1").unwrap());
-        let state = State::open(dir.join("state.sqlite"), RetryConfig::default())
-            .await
-            .unwrap();
+        let state = State::open(dir.join("state.sqlite"), retry).await.unwrap();
         App::new(
             FakeSource::default(),
             maildir,
@@ -399,6 +432,48 @@ From: max@example.org\n\nText\n",
         assert!(matches!(
             app.notifier.sent().as_slice(),
             [Notification::InvalidList { mailbox, .. }] if mailbox == "long"
+        ));
+    }
+
+    /// Registers `mailbox` with a working list, which then disappears.
+    async fn list_disappears(app: &mut App<FakeSource, RecordingNotifier>, mailbox: &str) {
+        app.source.set(mailbox, found());
+        app.register(mailbox).await;
+        assert_eq!(app.known.get(mailbox), Some(&0));
+        app.source.set(mailbox, Ok(Lookup::Missing));
+    }
+
+    #[tokio::test]
+    async fn lists_that_disappear_later_are_reported_once() {
+        let mut app = app("gone-young").await;
+        list_disappears(&mut app, "gone").await;
+        let path = deliver(&app, "gone");
+        app.rescan().await;
+        app.rescan().await;
+        // Waits in `new` while it is young.
+        assert!(path.exists());
+        assert!(matches!(
+            app.notifier.sent().as_slice(),
+            [Notification::InvalidList { mailbox, .. }] if mailbox == "gone"
+        ));
+    }
+
+    #[tokio::test]
+    async fn mails_of_lists_that_disappear_later_are_given_up_eventually() {
+        let retry = RetryConfig {
+            max_age: Duration::ZERO,
+            ..RetryConfig::default()
+        };
+        let mut app = app_with("gone-old", retry).await;
+        list_disappears(&mut app, "gone").await;
+        let path = deliver(&app, "gone");
+        app.rescan().await;
+        assert!(!path.exists());
+        let failed = app.maildir.join("gone").join(MailFolder::Failed).join("1");
+        assert!(failed.exists());
+        assert!(matches!(
+            app.notifier.sent().as_slice(),
+            [Notification::InvalidList { .. }, Notification::GaveUp { mail, .. }] if *mail == failed
         ));
     }
 }
