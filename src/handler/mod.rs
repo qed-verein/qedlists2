@@ -1,11 +1,11 @@
 //! Executes actions that were determined by the logic.
 use crate::idents::{IdentStore, IdentStoreError};
+use crate::incoming;
 use crate::interface::{InvalidAddress, MailAddress, Mailinglist};
-use crate::logic::{Action, Forward, IncomingMail, NotAccepted, decide, envelope_text};
+use crate::logic::{Action, Forward, IncomingMail, NotAccepted, decide};
 use crate::notify::{Notification, Notifier, notify_or_log};
 use crate::scanner::{self, MailFolder};
-use crate::sender::{CONTROL_HEADER, SendError, Sender};
-use mail_parser::{HeaderName, MessageParser};
+use crate::sender::{SendError, Sender};
 use std::fmt::Display;
 use std::path::Path;
 use tracing::{error, warn};
@@ -72,29 +72,11 @@ pub async fn give_up(
     Ok(Outcome::Failed)
 }
 
-/// Whether the mail is one of our own notifications ([`CONTROL_HEADER`]).
-/// Anyone can set the header, so it only counts if the envelope sender is
-/// `owner`, which we send everything from.
+/// See [`incoming::is_control_mail`]. A mail that cannot be read is not one.
 async fn is_control_mail(path: &Path, owner: &MailAddress) -> bool {
-    let Ok(raw) = tokio::fs::read(path).await else {
-        return false;
-    };
-    MessageParser::new()
-        .parse_headers(&raw)
-        .is_some_and(|message| {
-            let headers = message.headers();
-            let marked = headers
-                .all(HeaderName::from(CONTROL_HEADER))
-                .next()
-                .is_some();
-            let from_owner = headers
-                .all(HeaderName::ReturnPath)
-                .next()
-                .and_then(|header| envelope_text(header.raw_value()))
-                .and_then(|text| MailAddress::new(text).ok())
-                .is_some_and(|sender| sender == *owner);
-            marked && from_owner
-        })
+    tokio::fs::read(path)
+        .await
+        .is_ok_and(|raw| incoming::is_control_mail(&raw, owner))
 }
 
 /// Handles one mail that was delivered to the mailbox of `list`.
@@ -104,7 +86,7 @@ async fn is_control_mail(path: &Path, owner: &MailAddress) -> bool {
 /// is returned, which is temporary: the mail stays in `new` and is moved on a
 /// later try instead of being lost.
 /// `authserv_id` is the id our server writes into `Authentication-Results`,
-/// see [`crate::logic::IncomingMail::parse`].
+/// see [`incoming::parse`].
 pub async fn handle_mail(
     list: &impl Mailinglist,
     store: &IdentStore,
@@ -205,12 +187,7 @@ async fn process_mail(
     path: &Path,
 ) -> Result<Outcome, HandleError> {
     let raw = tokio::fs::read(path).await?;
-    let Some(message) = MessageParser::new().parse(&raw) else {
-        warn!("Rejecting {path:?}: could not be parsed");
-        scanner::move_to(path, MailFolder::Rejected).await?;
-        return Ok(Outcome::Rejected);
-    };
-    let incoming = match IncomingMail::parse(&message, authserv_id) {
+    let incoming = match incoming::parse(&raw, authserv_id) {
         Ok(incoming) => incoming,
         Err(e) => {
             warn!("Rejecting {path:?}: {e}");
@@ -243,10 +220,12 @@ async fn process_mail(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::headers::CONTROL_HEADER;
     use crate::interface::MailAddress;
     use crate::interface::Unaccepted;
     use crate::interface::mock::MockMailinglist;
     use crate::notify::RecordingNotifier;
+    use mail_parser::MessageParser;
     use std::path::PathBuf;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;

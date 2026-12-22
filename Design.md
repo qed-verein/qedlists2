@@ -97,7 +97,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Envelope-Absender:in und -Empfänger:in aus `Return-Path` und `Delivered-To`
 
-- **Code:** `IncomingMail::parse` und `envelope_text` (`src/logic/mod.rs`)
+- **Code:** `parse` und `envelope_text` (`src/incoming/mod.rs`)
 - **Was/Wieso:** Wir lesen Mails aus dem Maildir und nicht per SMTP. Der Envelope ist deshalb nur noch in den Headern erhalten, die beim Zustellen hinzugefügt werden: `Return-Path` (das `MAIL FROM`) und `Delivered-To` (das `RCPT TO`, inklusive `+ident`). Nur die oberste Kopie ist von uns, ältere Kopien können von früheren Stationen stammen. Dovecots LMTP fügt `Delivered-To` nur hinzu, wenn eine Zustellung genau eine:n Empfänger:in hat, postfix muss Empfänger:innen also einzeln übergeben.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitt 4.4: `Return-Path` wird bei der finalen Zustellung hinzugefügt)
@@ -108,7 +108,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Mails mit mehreren `From`-Adressen oder -Headern werden abgelehnt
 
-- **Code:** `ProcessingError::MultipleFrom` (`IncomingMail::parse`, `src/logic/mod.rs`)
+- **Code:** `ProcessingError::MultipleFrom` (`parse`, `src/incoming/mod.rs`)
 - **Was/Wieso:** RFC 5322 erlaubt mehrere Autor:innen in `From`, dann gibt es aber keine:n eindeutige:n Absender:in, dem man die Mail zuordnen oder den man prüfen kann. DMARC überlässt solche Mails dem Ermessen des/der Empfängers:in, und sie sind ein typischer Spoofing-Trick. Mehr als einen `From`-Header erlaubt RFC 5322 gar nicht. Mit zwei Headern könnten rspamd und wir verschiedene prüfen: `mail-parser` liest den letzten. Dann könnte z.B. der erste (von einer Domain der Angreifer:in) DMARC bestehen, und wir würden den zweiten (die Adresse einer Orga) als authentifiziert ansehen.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5322 (Abschnitt 3.6.2)
@@ -125,7 +125,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Leerer Envelope-Absender (Bounces)
 
-- **Code:** `IncomingMail::parse` (`src/logic/mod.rs`), `Forward::null_sender`
+- **Code:** `parse` (`src/incoming/mod.rs`), `Forward::null_sender`
 - **Was/Wieso:** Bounces und andere Zustellbenachrichtigungen haben den leeren Absender `Return-Path: <>`. Das ist kein fehlender Absender, sonst kämen Bounces an den Owner (`webmaster@`) nie an. Listen, an die jede:r schreiben darf, leiten sie weiter. Bei Listen mit `Access::Only` ist der `From` eines Bounces (z.B. `MAILER-DAEMON@…`) nicht erlaubt, sie werden also nicht angenommen.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitte 4.5.5 und 6.1)
@@ -151,7 +151,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Ergebnisse der rspamd-Prüfungen (SPF, DMARC, Spam)
 
-- **Code:** `src/logic/rspamd.rs`
+- **Code:** `src/incoming/rspamd.rs`
 - **Was/Wieso:** Wir lesen `Authentication-Results`, `X-Rspamd-Action` und `X-Spam`, statt selbst zu prüfen. Das ist nur sicher, wenn rspamd Kopien dieser Header entfernt, die der Absender mitgeschickt hat, sonst könnte sich jede:r ein "pass" ausstellen. `X-Rspamd-Action` wird nur mit `extended_spam_headers` gesetzt. Ist `authserv_id` eingestellt, zählt nur ein `Authentication-Results` mit dieser authserv-id (der erste Teil vor dem `;`), also eines, das unser Server geschrieben hat. Andere gelten als nicht vorhanden (DMARC `none`). Das schützt zusätzlich, falls rspamd eine Kopie doch nicht entfernt. Ohne `authserv_id` wird der oberste gelesen und beim Start gewarnt. Nachsehen, welche authserv-id rspamd schreibt, kann man in einer zugestellten Mail auf dem Server.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc8601 (`Authentication-Results`, Abschnitt 5: Entfernen gefälschter Kopien)
@@ -159,7 +159,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Erkennen automatischer Mails (Auto-Replies, Abwesenheitsnotizen)
 
-- **Code:** `is_automatic` (`src/logic/mod.rs`)
+- **Code:** `is_automatic` (`src/incoming/mod.rs`)
 - **Was/Wieso:** Automatische Mails an eine Antwortadresse (`liste+ident@…`) werden abgelehnt, damit die Abwesenheitsnotiz eines Listenmitglieds nicht an den originalen, oft externen Absender geht. Hier gibt es zwar Standards, aber es macht auch jeder anderes.
 - **Quellen:**
   - `Auto-Submitted`:
@@ -250,7 +250,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Loop-Erkennung mit `X-Qedlists-List`
 
-- **Code:** `LIST_MARKER_HEADER` (`src/logic/mod.rs`), gesetzt in `new_headers` (`src/sender/rewrite.rs`)
+- **Code:** `LIST_MARKER_HEADER` (`src/headers.rs`), gesetzt in `new_headers` (`src/sender/rewrite.rs`)
 - **Was/Wieso:** Jede weitergeleitete Mail wird mit der Liste markiert, über die sie ging. Markierungen früherer Listen bleiben erhalten. Kommt sie zu einer Liste zurück, über die sie schon ging (z.B. wenn eine Liste Mitglied von sich selbst ist, oder A → B → A), wird sie abgelehnt. Als Markierung dient dieselbe Kennung wie in `List-Id` (`<id>.<domain>`, s.o.), verglichen ohne Groß-/Kleinschreibung. Die ID bleibt gleich, wenn sich die Adresse ändert, und die Domain hält Instanzen auseinander, deren Listen dieselben IDs haben (z.B. Test und Produktion). Mailman macht das Gleiche mit `X-BeenThere`. Die `Delivered-To`-Prüfung von postfix hilft hier nicht, weil wir diesen Header entfernen. Eine gefälschte Markierung kann nur dazu führen, dass die eigene Mail abgelehnt wird.
 - **Quellen:**
   - https://www.python.org/pipermail/mailman-users/2016-July/081018.html (`X-BeenThere`)
@@ -299,7 +299,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Benachrichtigungen statt nur Log-Einträge
 
-- **Code:** `Notifier`, `Notification`, `MailNotifier` (`src/notify/mod.rs`), `give_up` (`src/handler/mod.rs`), `QedListSource` (`src/qeddb/queries.rs`), `App::scan` und `App::register` (`src/app.rs`)
+- **Code:** `Notifier`, `Notification`, `MailNotifier` (`src/notify/mod.rs`), `give_up` (`src/handler/mod.rs`), `is_control_mail` (`src/incoming/mod.rs`), `QedListSource` (`src/qeddb/queries.rs`), `App::scan` und `App::register` (`src/app.rs`)
 - **Was/Wieso:** Logs liest doch eh niemand, daher wollen wir über manche Probleme direkt informiert werden:
   - Mails, die in `failed` landen.
   - **Ungültige Adressen in der qeddb** werden schon beim Laden der Liste aussortiert und gemeldet, nicht erst beim Senden. Sonst käme mit jeder Mail der Liste eine Meldung. Gemeldet wird jede Adresse nur einmal, nicht einmal pro Liste. Welche Adressen schon gemeldet sind, steht in der sqlite-Datenbank (`state_db`). Geprüft wird mit derselben Prüfung, die `lettre` beim Senden macht (`sender::check_sendable`). `main.rs` gibt sie `QedListSource` mit, damit weder das Interface noch die qeddb vom Sender oder von `lettre` abhängen.

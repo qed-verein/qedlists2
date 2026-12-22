@@ -1,5 +1,6 @@
 mod rewrite;
 
+use crate::headers::CONTROL_HEADER;
 use crate::interface::{ListRequest, MailAddress, Mailinglist};
 use crate::logic::{Forward, list_marker};
 use crate::sender::rewrite::to_mailbox;
@@ -9,10 +10,6 @@ use lettre::transport::smtp::Error as SmtpError;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use rewrite::{ListInfo, RewriteError, rewrite, to_address};
 use tracing::warn;
-
-/// Marks the mails we write ourselves (moderation notices, notifications).
-/// Avoids loops when they have problems.
-pub const CONTROL_HEADER: &str = "X-Qedlists-Control";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {

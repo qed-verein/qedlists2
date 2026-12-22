@@ -1,5 +1,6 @@
+use crate::headers::LIST_MARKER_HEADER;
 use crate::interface::MailAddress;
-use crate::logic::{Forward, LIST_MARKER_HEADER};
+use crate::logic::Forward;
 use lettre::address::Address;
 use lettre::message::header::{self, Header, HeaderName, HeaderValue, Headers};
 use lettre::message::{Mailbox, Mailboxes};
