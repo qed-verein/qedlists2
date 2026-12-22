@@ -422,6 +422,9 @@ mod tests {
             reply.data
         );
         assert!(!reply.data.contains("v1@"), "{}", reply.data);
+        assert!(request.data.contains("List-Id: "), "{}", request.data);
+        assert!(!reply.data.contains("List-"), "{}", reply.data);
+        assert!(!reply.data.contains("Precedence"), "{}", reply.data);
         assert!(
             reply
                 .data

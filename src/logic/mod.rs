@@ -58,6 +58,11 @@ pub struct Forward {
     /// mail itself came with one (a bounce). Bounces of it are then dropped
     /// instead of coming back to the list.
     pub null_sender: bool,
+    /// A reply via ident. It goes to the original sender, mostly someone
+    /// outside of the list, so it should look like a personal mail from the
+    /// list's address: no `List-*` headers, no `Precedence: list` and no
+    /// `X-Auto-Response-Suppress`.
+    pub reply: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -296,6 +301,7 @@ pub fn decide(
             x_original_from: mail.from.clone(),
             remember,
             null_sender: mail.envelope_from.is_none(),
+            reply: original.is_some(),
         })
     };
 

@@ -109,25 +109,29 @@ fn new_headers(list: &ListInfo, forward: &Forward) -> Result<Headers, RewriteErr
         ));
         Ok(())
     };
-    let list_address = list.address.address();
-    let owner = list.owner.address();
-    let to_owner = |subject: &str| format!("<mailto:{owner}?subject={}>", mailto_encode(subject));
     raw(LIST_MARKER_HEADER, list.marker.clone())?;
-    raw("List-Owner", format!("<mailto:{owner}>"))?;
-    raw("List-Help", to_owner(&list.help_subject))?;
-    raw("List-Subscribe", to_owner(&list.subscribe_subject))?;
-    raw("List-Unsubscribe", to_owner(&list.unsubscribe_subject))?;
-    raw(
-        "List-Id",
-        format!(
-            "{} <{}>",
-            list.address.local_part().to_uppercase(),
-            list.marker
-        ),
-    )?;
-    raw("List-Post", format!("<mailto:{list_address}>"))?;
-    raw("Precedence", "list".into())?;
-    raw("X-Auto-Response-Suppress", "All".into())?;
+    // Replies should look like personal mails, see `Forward::reply`.
+    if !forward.reply {
+        let list_address = list.address.address();
+        let owner = list.owner.address();
+        let to_owner =
+            |subject: &str| format!("<mailto:{owner}?subject={}>", mailto_encode(subject));
+        raw("List-Owner", format!("<mailto:{owner}>"))?;
+        raw("List-Help", to_owner(&list.help_subject))?;
+        raw("List-Subscribe", to_owner(&list.subscribe_subject))?;
+        raw("List-Unsubscribe", to_owner(&list.unsubscribe_subject))?;
+        raw(
+            "List-Id",
+            format!(
+                "{} <{}>",
+                list.address.local_part().to_uppercase(),
+                list.marker
+            ),
+        )?;
+        raw("List-Post", format!("<mailto:{list_address}>"))?;
+        raw("Precedence", "list".into())?;
+        raw("X-Auto-Response-Suppress", "All".into())?;
+    }
     Ok(headers)
 }
 
@@ -282,6 +286,7 @@ mod tests {
             x_original_from: addr(Some("Jörg"), "joerg@example.org"),
             remember: None,
             null_sender: false,
+            reply: false,
         }
     }
 
@@ -342,7 +347,22 @@ Hallo\nWelt\n.\n";
         assert!(text.contains("List-Unsubscribe: <mailto:webmaster@qed-verein.de?subject=Austragen+aus+wuerzburg27%40lists.qed-verein.de>\r\n"), "{text:?}");
         assert!(text.contains("List-Post: <mailto:wuerzburg27@lists.qed-verein.de>\r\n"));
         assert!(text.contains("Precedence: list\r\n"));
+        assert!(text.contains("X-Auto-Response-Suppress: All\r\n"));
         assert!(text.contains("X-Qedlists-List: id-wuerzburg27.lists.qed-verein.de\r\n"));
+    }
+
+    #[test]
+    fn replies_look_like_personal_mails() {
+        let mut forward = forward();
+        forward.reply = true;
+        let out = rewrite(MAIL, &list(), &forward).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.to_ascii_lowercase().contains("\nlist-"), "{text:?}");
+        assert!(!text.contains("Precedence"), "{text:?}");
+        assert!(text.contains("X-Qedlists-List: id-wuerzburg27.lists.qed-verein.de\r\n"));
+        // Auto-replies to a reply, e.g. an out of office, are wanted.
+        assert!(!text.contains("X-Auto-Response-Suppress"), "{text:?}");
+        assert_eq!(text.matches("X-Original-From:").count(), 1);
     }
 
     #[test]

@@ -285,6 +285,10 @@ async fn vorstand_replies_from_the_function_address_to_reply_to() {
         mailboxes(&received, Field::From),
         [(Some("QED-Vorstand".into()), format!("{t}@{DOMAIN}"))]
     );
+    // A reply looks like a personal mail, not like list mail.
+    for name in ["List-Id", "List-Post", "List-Unsubscribe", "Precedence"] {
+        assert_eq!(header(&received, name), None, "{name}");
+    }
     qedlists
         .wait_for_mail(&mailbox("v2"), &answer)
         .await

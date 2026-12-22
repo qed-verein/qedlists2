@@ -227,6 +227,8 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 - **Code:** `new_headers` (`src/sender/rewrite.rs`), `Mailinglist::request_subject`
 - **Was/Wieso:** Damit können Mailprogramme Listenfunktionen anbieten (Hilfe, Austragen, an die Liste antworten) und nach Listen filtern. Die `mailto:`-Links enthalten einen prozent-encodeten Betreff. Die Kennung in `List-Id` ist keine Adresse, sondern hat nach RFC2919 die Form `<label>.<namespace>` (ohne `@`). Die Kennung muss dauerhaft gleich bleiben, auch wenn sich die Adresse der Liste ändert, weil Filter der Empfänger:innen darauf aufbauen. Daher nehmen wir die ID der Liste (`Mailinglist::id`, in der qeddb die Datenbank-ID) als Label und die Domain der Listenadresse als Namespace, z.B. `<42.lists.qed-verein.de>` (`list_marker` in `src/logic/mod.rs`). Der lesbare Teil davor ist weiterhin der Local Part der Adresse in Großbuchstaben. `List-Id`, `List-Post` und die Betreffs der `mailto:`-Links nennen die öffentliche Adresse der Liste (`Mailinglist::public_address`), also bei Funktionsadressen `vorstand@qed-verein.de` statt der internen `vorstand@lists.qed-verein.de`. Die Betreffs (`Hilfe zu …`, `Eintragen in …`, `Austragen aus …`) kommen von der Liste (`Mailinglist::request_subject`), damit z.B. der CdE eigene Texte nehmen kann.
+
+  Antworten über eine Ident (`Forward::reply`) bekommen keine `List-*`-Header, kein `Precedence: list` und kein `X-Auto-Response-Suppress`. Sie gehen meist an Externe und sollen wie eine normale Mail von der Adresse aussehen, nicht wie eine Listenmail: Sonst bietet z.B. Gmail an, sich aus `vorstand@` auszutragen, oder sortiert die Antwort als Listenmail ein. `X-Qedlists-List` (Schleifenerkennung) und `X-Original-From` bleiben.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc2369 (`List-Help`, `List-Subscribe`, `List-Unsubscribe`, `List-Post`, `List-Owner`)
   - https://www.rfc-editor.org/rfc/rfc2919 (`List-Id`)
@@ -234,8 +236,8 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### `Precedence: list` und `X-Auto-Response-Suppress: All`
 
-- **Code:** `src/sender/rewrite.rs:119` und `:120`
-- **Was/Wieso:** Beide bitten Auto-Responder, nicht auf Listenmails zu antworten. `Precedence` ist nicht standardisiert, wird aber von den meisten Respondern (auch Mailman) beachtet. `X-Auto-Response-Suppress` ist der Header von Microsoft für Exchange und Outlook.
+- **Code:** `new_headers` (`src/sender/rewrite.rs`)
+- **Was/Wieso:** Beide bitten Auto-Responder, nicht auf Listenmails zu antworten. Antworten über eine Ident bekommen keinen von beiden (s. `List-*`-Header): Eine Abwesenheitsnotiz des/der Externen ist dort nützlich (z.B. "bis zum 5. weg, wende dich an …"). Sie geht an die Adresse der Liste ohne Ident und wird wie andere automatische Mails ohne Ident an die Liste weitergeleitet. Eine Schleife entsteht dabei nicht: Die weitergeleitete Mail ist eine normale Listenmail mit beiden Headern, und automatische Antworten darauf gehen an eine Ident und werden abgelehnt. `X-Auto-Response-Suppress: All` würde außerdem Zustellberichte (auch Unzustellbarkeitsberichte) unterdrücken. `Precedence` ist nicht standardisiert, wird aber von den meisten Respondern (auch Mailman) beachtet. `X-Auto-Response-Suppress` ist der Header von Microsoft für Exchange und Outlook.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc3834.html (Abschnitt 3.1.8)
   - https://www.rfc-editor.org/rfc/rfc2076 (Abschnitt 3.9)
