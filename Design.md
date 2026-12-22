@@ -34,7 +34,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Entfernen von `DKIM-Signature`
 
-- **Code:** `is_dropped` in `src/sender/rewrite.rs:21`
+- **Code:** `is_dropped` (`src/sender/rewrite.rs`)
 - **Was/Wieso:** `From` muss immer von der DKIM-Signatur abgedeckt sein, unser Umschreiben macht also jede originale Signatur kaputt. Für manche Filter ist eine kaputte Signatur schlimmer als gar keine. Unsere eigenen ausgehenden Mails zu signieren ist Aufgabe des MTA (passiert bei uns via rspamd milter in postfix).
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc6376 (Abschnitt 5.4: `From` muss signiert werden)
@@ -43,7 +43,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Originale Adresse im Displayname, `@` durch `[at]` ersetzt
 
-- **Code:** `MailAddress::attribution_name` und `obfuscated` (`src/interface/address.rs:108`)
+- **Code:** `MailAddress::attribution_name` und `obfuscated` (`src/interface/address.rs`)
 - **Was/Wieso:** Da `From` uns gehört, ist der Displayname der einzige allgemein sichtbare Hinweis darauf, wer die Mail geschrieben hat. Deshalb wird die echte Adresse angehängt, sonst könnte sich jede:r mit beliebiger Adresse z.B. als "Vorstand" ausgeben. Das `@` wird ersetzt, weil Filter (z.B. `NAME_EMAIL_DIFF` von SpamAssassin) und Mailprogramme eine zweite, abweichende Adresse in der `From`-Zeile als Phishing-Merkmal werten.
 - **Quellen:**
   - https://learn.microsoft.com/en-us/archive/blogs/eopfieldnotes/combating-display-name-spoofing
@@ -52,7 +52,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Displaynamen werden nach 40 Zeichen abgeschnitten
 
-- **Code:** `MAX_NAME_CHARS` in `src/interface/address.rs:8`
+- **Code:** `MAX_NAME_CHARS` (`src/interface/address.rs`)
 - **Was/Wieso:** Mailprogramme, besonders auf Handys, zeigen oft nur den Anfang des Displaynamens an. Ein langer Name könnte die echte Adresse aus dem sichtbaren Bereich schieben.
 - **Quellen:** die Quellen zum Display-Name-Spoofing oben, die darauf hinweisen, dass Handy-Apps nur den Displaynamen anzeigen.
 
@@ -66,14 +66,14 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Adressvergleiche ignorieren Groß-/Kleinschreibung
 
-- **Code:** `impl PartialEq for MailAddress` (`src/interface/address.rs:136`)
+- **Code:** `impl PartialEq for MailAddress` (`src/interface/address.rs`)
 - **Was/Wieso:** Domains unterscheiden nicht zwischen Groß- und Kleinschreibung. Local Parts dürfen das theoretisch, aber praktisch kein Mailserver tut das, und Leute tippen Adressen mal so, mal so.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitt 2.4)
 
 ### Subadressen (`liste+ident@…`)
 
-- **Code:** `MailAddress::parse_with_ident` (`src/interface/address.rs:37`), `test_setup/postfix/main.cf:14`
+- **Code:** `MailAddress::parse_with_ident` (`src/interface/address.rs`), `recipient_delimiter` in `test_setup/postfix/main.cf`
 - **Was/Wieso:** Mit `recipient_delimiter = +` stellt postfix `liste+beliebig@…` in die Mailbox von `liste@…` zu, und die vollständige Adresse bleibt für uns sichtbar. Alles nach dem ersten `+` ist die Ident.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5233 (Subaddress-Erweiterung, `user+detail`)
@@ -81,7 +81,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Idents bestehen nur aus Kleinbuchstaben und Ziffern
 
-- **Code:** `ALPHABET` in `src/idents/mod.rs:7`, beim Nachschlagen wird die Ident kleingeschrieben (`src/idents/mod.rs:91`)
+- **Code:** `ALPHABET` in `src/idents/mod.rs`, beim Nachschlagen (`IdentStore::get`) wird die Ident kleingeschrieben
 - **Was/Wieso:** Weil Local Parts in der Praxis ohne Groß-/Kleinschreibung behandelt werden (s.o.), können Programme die Schreibweise einer Antwortadresse ändern. Mit einem Alphabet ohne Großbuchstaben ist das egal.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitt 2.4)
@@ -97,14 +97,14 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Envelope-Absender:in und -Empfänger:in aus `Return-Path` und `Delivered-To`
 
-- **Code:** `IncomingMail::parse` und `envelope_text` (`src/logic/mod.rs:114`, `:172`)
+- **Code:** `IncomingMail::parse` und `envelope_text` (`src/logic/mod.rs`)
 - **Was/Wieso:** Wir lesen Mails aus dem Maildir und nicht per SMTP. Der Envelope ist deshalb nur noch in den Headern erhalten, die beim Zustellen hinzugefügt werden: `Return-Path` (das `MAIL FROM`) und `Delivered-To` (das `RCPT TO`, inklusive `+ident`). Nur die oberste Kopie ist von uns, ältere Kopien können von früheren Stationen stammen. Dovecots LMTP fügt `Delivered-To` nur hinzu, wenn eine Zustellung genau eine:n Empfänger:in hat, postfix muss Empfänger:innen also einzeln übergeben.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitt 4.4: `Return-Path` wird bei der finalen Zustellung hinzugefügt)
   - https://www.rfc-editor.org/rfc/rfc9228 (`Delivered-To`)
   - https://dovecot.org/list/dovecot/2012-April/082552.html (LMTP fügt `Delivered-To` nur bei einer:m einziger:n Empfänger:in hinzu)
   - https://manpages.debian.org/testing/postfix/smtp.8.en.html (`lmtp_destination_recipient_limit`)
-  - `test_setup/postfix/main.cf:20` (`lmtp_destination_recipient_limit = 1`)
+  - `lmtp_destination_recipient_limit = 1` in `test_setup/postfix/main.cf`
 
 ### Mails mit mehreren `From`-Adressen oder -Headern werden abgelehnt
 
@@ -159,7 +159,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Erkennen automatischer Mails (Auto-Replies, Abwesenheitsnotizen)
 
-- **Code:** `is_automatic` (`src/logic/mod.rs:126`)
+- **Code:** `is_automatic` (`src/logic/mod.rs`)
 - **Was/Wieso:** Automatische Mails an eine Antwortadresse (`liste+ident@…`) werden abgelehnt, damit die Abwesenheitsnotiz eines Listenmitglieds nicht an den originalen, oft externen Absender geht. Hier gibt es zwar Standards, aber es macht auch jeder anderes.
 - **Quellen:**
   - `Auto-Submitted`:
@@ -186,7 +186,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Header, die aus dem Original entfernt werden
 
-- **Code:** `is_dropped` (`src/sender/rewrite.rs:21`)
+- **Code:** `is_dropped` (`src/sender/rewrite.rs`)
 - **Was/Wieso:**
   - `From`, `To`, `Cc`, `Bcc`, `Reply-To`, `Sender`: werden durch unsere Adressierung ersetzt.
   - `Return-Path`: wird bei der finalen Zustellung hinzugefügt und darf nicht mitgeschickt werden.
@@ -203,7 +203,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Empfänger:innen sehen sich nicht gegenseitig
 
-- **Code:** `Forward::recipients`, `Sender::forward` (`src/sender/mod.rs:141`)
+- **Code:** `Forward::recipients`, `Sender::forward` (`src/sender/mod.rs`)
 - **Was/Wieso:** Empfänger:innen stehen nur im SMTP-Envelope, nie in einem Header. Genau darauf läuft `Bcc` hinaus. `To` zeigt die öffentliche Adresse der Liste, bei neuen Anfragen an Vorstand/Orgas die Adresse mit Ident (s.o.). Was in `To` steht, wird nicht zugestellt, zugestellt wird nur an die Envelope-Empfänger:innen. `send_text_mail` benutzt `bcc` von `lettre`, das ebenfalls nicht in die verschickte Mail geschrieben wird.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5322 (Abschnitt 3.6.3: `Bcc`)
@@ -211,7 +211,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Envelope-Absender ist der Listen-Owner
 
-- **Code:** `Sender::forward` (`src/sender/mod.rs:141`)
+- **Code:** `Sender::forward` (`src/sender/mod.rs`)
 - **Was/Wieso:** Bounces gehen an den Envelope-Absender (`MAIL FROM`), nicht an `From`. Mit dem Owner (`webmaster@`) als Envelope-Absender landen Bounces von Listenmails bei den Webmastern statt beim originalen Absender oder auf der Liste.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitte 3.3 und 4.5.5)
@@ -250,7 +250,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Loop-Erkennung mit `X-Qedlists-List`
 
-- **Code:** `LIST_MARKER_HEADER` (`src/logic/mod.rs:8`), gesetzt in `src/sender/rewrite.rs`
+- **Code:** `LIST_MARKER_HEADER` (`src/logic/mod.rs`), gesetzt in `new_headers` (`src/sender/rewrite.rs`)
 - **Was/Wieso:** Jede weitergeleitete Mail wird mit der Liste markiert, über die sie ging. Markierungen früherer Listen bleiben erhalten. Kommt sie zu einer Liste zurück, über die sie schon ging (z.B. wenn eine Liste Mitglied von sich selbst ist, oder A → B → A), wird sie abgelehnt. Als Markierung dient dieselbe Kennung wie in `List-Id` (`<id>.<domain>`, s.o.), verglichen ohne Groß-/Kleinschreibung. Die ID bleibt gleich, wenn sich die Adresse ändert, und die Domain hält Instanzen auseinander, deren Listen dieselben IDs haben (z.B. Test und Produktion). Mailman macht das Gleiche mit `X-BeenThere`. Die `Delivered-To`-Prüfung von postfix hilft hier nicht, weil wir diesen Header entfernen. Eine gefälschte Markierung kann nur dazu führen, dass die eigene Mail abgelehnt wird.
 - **Quellen:**
   - https://www.python.org/pipermail/mailman-users/2016-July/081018.html (`X-BeenThere`)
@@ -258,7 +258,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Zeilenenden und fortlaufende Header
 
-- **Code:** `split_headers`, `push_crlf`, `rewrite` (`src/sender/rewrite.rs:142`, `:174`, `:187`)
+- **Code:** `split_headers`, `push_crlf`, `rewrite` (`src/sender/rewrite.rs`)
 - **Was/Wieso:** Dovecot speichert Mails mit `\n`, beim Versand muss aber jede Zeile mit `\r\n` enden. Ein Header kann in Zeilen weitergehen, die mit Leerzeichen oder Tab beginnen. Beim Entfernen eines Headers müssen diese Fortsetzungszeilen also mit weg.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5322 (Abschnitt 2.1: CRLF; Abschnitt 2.2.3: Folding)
