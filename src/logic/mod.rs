@@ -177,7 +177,8 @@ pub fn is_automatic(message: &Message) -> bool {
 impl IncomingMail {
     /// Extracts everything we need from a mail as written by dovecot. The
     /// topmost `Return-Path` and `Delivered-To` are the ones dovecot added.
-    pub fn parse(message: &Message) -> Result<Self, ProcessingError> {
+    /// `authserv_id`: see [`rspamd::parse_check_results`].
+    pub fn parse(message: &Message, authserv_id: Option<&str>) -> Result<Self, ProcessingError> {
         let headers = message.headers();
         // Only one `From` header is allowed (RFC 5322). Several could confuse
         // some checks, so we reject them out of hand.
@@ -228,7 +229,7 @@ impl IncomingMail {
             from,
             reply_to,
             processed_by,
-            checks: rspamd::parse_check_results(message),
+            checks: rspamd::parse_check_results(message, authserv_id),
             automatic: is_automatic(message),
         })
     }
@@ -932,7 +933,7 @@ Authentication-Results: mx; spf=pass; dmarc=fail\nX-Rspamd-Action: add header\n\
             )
             .unwrap();
         assert_eq!(
-            IncomingMail::parse(&message).unwrap().checks,
+            IncomingMail::parse(&message, None).unwrap().checks,
             CheckResults {
                 spf: AuthResult::Pass,
                 dmarc: AuthResult::Fail,
@@ -982,7 +983,7 @@ Hi\n";
     #[test]
     fn parses_mails_written_by_dovecot() {
         let message = MessageParser::new().parse(DOVECOT_MAIL).unwrap();
-        let mail = IncomingMail::parse(&message).unwrap();
+        let mail = IncomingMail::parse(&message, None).unwrap();
         assert_eq!(mail.envelope_from.unwrap().address(), "root@postfix.test");
         assert_eq!(mail.recipient.address(), "foo@qed-verein.de");
         assert_eq!(mail.recipient.ident(), Some("bar"));
@@ -1000,14 +1001,17 @@ Hi\n";
         let message = MessageParser::new()
             .parse(b"Return-Path: <>\nDelivered-To: l@b.c\nFrom: MAILER-DAEMON@b.c\n\nx")
             .unwrap();
-        assert_eq!(IncomingMail::parse(&message).unwrap().envelope_from, None);
+        assert_eq!(
+            IncomingMail::parse(&message, None).unwrap().envelope_from,
+            None
+        );
     }
 
     #[test]
     fn parse_reports_missing_headers() {
         let parse = |raw: &[u8]| {
             let message = MessageParser::new().parse(raw).unwrap();
-            IncomingMail::parse(&message)
+            IncomingMail::parse(&message, None)
         };
         assert_eq!(
             parse(b"Return-Path: <a@b.c>\nDelivered-To: l@b.c\n\nx"),

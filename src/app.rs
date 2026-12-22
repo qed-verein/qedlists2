@@ -39,6 +39,8 @@ pub struct App<S, N> {
     pending: HashSet<String>,
     /// Lists that cannot be loaded and were already reported since the start.
     reported_lists: HashSet<String>,
+    /// See [`App::with_authserv_id`].
+    authserv_id: Option<String>,
 }
 
 impl<S: ListSource, N: Notifier> App<S, N> {
@@ -61,7 +63,15 @@ impl<S: ListSource, N: Notifier> App<S, N> {
             known: HashMap::new(),
             pending: HashSet::new(),
             reported_lists: HashSet::new(),
+            authserv_id: None,
         }
+    }
+
+    /// Only read `Authentication-Results` written with this authserv-id, i.e.
+    /// by our own server. Without it, the topmost one is read.
+    pub fn with_authserv_id(mut self, authserv_id: Option<String>) -> Self {
+        self.authserv_id = authserv_id;
+        self
     }
 
     pub async fn run(mut self, mut events: Receiver<WatchEvent>) {
@@ -231,6 +241,7 @@ impl<S: ListSource, N: Notifier> App<S, N> {
                 &self.state.idents,
                 &self.sender,
                 &self.notifier,
+                self.authserv_id.as_deref(),
                 &path,
             )
             .await;

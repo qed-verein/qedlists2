@@ -103,14 +103,17 @@ async fn is_control_mail(path: &Path, owner: &MailAddress) -> bool {
 /// `failed`, since trying again cannot help. If that move fails, its IO error
 /// is returned, which is temporary: the mail stays in `new` and is moved on a
 /// later try instead of being lost.
+/// `authserv_id` is the id our server writes into `Authentication-Results`,
+/// see [`crate::logic::IncomingMail::parse`].
 pub async fn handle_mail(
     list: &impl Mailinglist,
     store: &IdentStore,
     sender: &Sender,
     notifier: &impl Notifier,
+    authserv_id: Option<&str>,
     path: &Path,
 ) -> Result<Outcome, HandleError> {
-    match process_mail(list, store, sender, notifier, path).await {
+    match process_mail(list, store, sender, notifier, authserv_id, path).await {
         Err(e) if e.is_permanent() => Ok(give_up(path, &e, sender.owner(), notifier).await?),
         result => result,
     }
@@ -196,6 +199,7 @@ async fn process_mail(
     store: &IdentStore,
     sender: &Sender,
     notifier: &impl Notifier,
+    authserv_id: Option<&str>,
     path: &Path,
 ) -> Result<Outcome, HandleError> {
     let raw = tokio::fs::read(path).await?;
@@ -204,7 +208,7 @@ async fn process_mail(
         scanner::move_to(path, MailFolder::Rejected).await?;
         return Ok(Outcome::Rejected);
     };
-    let incoming = match IncomingMail::parse(&message) {
+    let incoming = match IncomingMail::parse(&message, authserv_id) {
         Ok(incoming) => incoming,
         Err(e) => {
             warn!("Rejecting {path:?}: {e}");
@@ -375,7 +379,7 @@ mod tests {
             "vorstand@qed-verein.de",
             "Max <max@example.org>",
         );
-        let outcome = handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+        let outcome = handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
             .await
             .unwrap();
         assert_eq!(outcome, Outcome::Forwarded);
@@ -406,7 +410,7 @@ mod tests {
             &recipient,
             "V2 <v2@qed-verein.de>",
         );
-        let outcome = handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+        let outcome = handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
             .await
             .unwrap();
         assert_eq!(outcome, Outcome::Forwarded);
@@ -440,7 +444,7 @@ mod tests {
             "t <teili@qed-verein.de>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Held
@@ -462,7 +466,7 @@ mod tests {
             "o <orga@qed-verein.de>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Rejected
@@ -472,7 +476,7 @@ mod tests {
         let path = s.mailbox.join(MailFolder::New).join("garbage");
         std::fs::write(&path, "no headers at all").unwrap();
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Rejected
@@ -498,7 +502,7 @@ mod tests {
             "Mail Delivery System <MAILER-DAEMON@example.org>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Forwarded
@@ -538,7 +542,7 @@ mod tests {
         ]);
         let path = deliver_to_austausch(&s.mailbox, "1");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Forwarded
@@ -560,7 +564,7 @@ mod tests {
         let list = list_with_receivers(&["unknown@qed-verein.de", "unknown2@qed-verein.de"]);
         let path = deliver_to_austausch(&s.mailbox, "1");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Failed
@@ -592,7 +596,7 @@ Authentication-Results: mx; dmarc=pass header.from=qed-verein.de\nFrom: t1@qed-v
         };
         let path = write("ours", "WEBMASTER@qed-verein.de");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Failed
@@ -602,7 +606,7 @@ Authentication-Results: mx; dmarc=pass header.from=qed-verein.de\nFrom: t1@qed-v
         // Anyone can add the header, it only counts on mails from the owner.
         let path = write("forged", "t1@qed-verein.de");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Failed
@@ -616,7 +620,7 @@ Authentication-Results: mx; dmarc=pass header.from=qed-verein.de\nFrom: t1@qed-v
         let list = list_with_receivers(&[]);
         let path = deliver_to_austausch(&s.mailbox, "forward");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Forwarded
@@ -633,7 +637,7 @@ Authentication-Results: mx; dmarc=pass header.from=qed-verein.de\nFrom: t1@qed-v
             "t <teili@qed-verein.de>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Held
@@ -656,7 +660,7 @@ Authentication-Results: mx; dmarc=pass header.from=qed-verein.de\nFrom: t1@qed-v
             "vorstand@qed-verein.de",
             "Max <max@example.org>",
         );
-        let error = handle_mail(&list, &s.store, &sender, &s.notifier, &path)
+        let error = handle_mail(&list, &s.store, &sender, &s.notifier, None, &path)
             .await
             .unwrap_err();
         assert!(!error.is_permanent(), "{error}");
@@ -678,7 +682,7 @@ Authentication-Results: mx; dmarc=pass header.from=qed-verein.de\nFrom: t1@qed-v
             "Max <max@example.org>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Failed

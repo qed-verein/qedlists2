@@ -45,6 +45,11 @@ struct Settings {
     /// reported addresses (default: state.sqlite)
     #[arg(long)]
     state_db: Option<PathBuf>,
+    /// The authserv-id our server (rspamd) writes into
+    /// `Authentication-Results`. Only those headers are trusted. Without it,
+    /// the topmost one is trusted, whoever wrote it.
+    #[arg(long)]
+    authserv_id: Option<String>,
     /// Smtp server used for sending (default: smtp://localhost:25)
     #[arg(long)]
     smtp_url: Option<String>,
@@ -80,6 +85,7 @@ impl Settings {
             maildir: self.maildir.or(fallback.maildir),
             database_url: self.database_url.or(fallback.database_url),
             state_db: self.state_db.or(fallback.state_db),
+            authserv_id: self.authserv_id.or(fallback.authserv_id),
             smtp_url: self.smtp_url.or(fallback.smtp_url),
             owner_address: self.owner_address.or(fallback.owner_address),
             domain: self.domain.or(fallback.domain),
@@ -177,7 +183,13 @@ async fn main() -> Result<()> {
     tokio::spawn(watcher.run());
 
     let source = QedListSource { pool, domains };
+    if settings.authserv_id.is_none() {
+        tracing::warn!(
+            "No authserv_id configured: the topmost Authentication-Results header is trusted, whoever wrote it"
+        );
+    }
     App::new(source, maildir, folders, sender, notifier, state)
+        .with_authserv_id(settings.authserv_id)
         .run(events)
         .await;
     Ok(())

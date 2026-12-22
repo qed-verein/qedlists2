@@ -12,6 +12,7 @@ Per Kommandozeile oder `config.toml` (Kommandozeile gewinnt, eine andere Datei m
 | `database_url`           | `$DATABASE_URL`       | qeddb (MySQL)                                                                                                                         |
 | `state_db`               | `state.sqlite`        | sqlite-Datei für unseren Zustand: Originale, auf die geantwortet werden kann, ausstehende Wiederholungen und schon gemeldete Adressen |
 | `smtp_url`               | `smtp://localhost:25` | SMTP-Server zum Versenden                                                                                                             |
+| `authserv_id`            | (keine, Warnung)      | authserv-id, die rspamd in `Authentication-Results` schreibt. Nur diese Header zählen. Ohne sie zählt der oberste, egal von wem       |
 | `owner_address`          | `webmaster@<domain>`  | Envelope-Sender und Kontakt in den `List-*`-Headern                                                                                   |
 | `domain`                 | `qed-verein.de`       | Domain der Funktionsadressen (`vorstand@<domain>`)                                                                                    |
 | `list_domain`            | `lists.<domain>`      | Domain, auf der die Listen Mails empfangen                                                                                            |

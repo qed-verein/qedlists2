@@ -3,9 +3,11 @@
 //! This relies on rspamd removing foreign copies of the headers it sets (the
 //! default for `authentication-results`, `x-rspamd-action` and the spam flag),
 //! otherwise the sender could claim any result. Only the topmost occurrence of
-//! a header is read. `X-Rspamd-Action` needs `extended_spam_headers = true`,
-//! and rspamd leaves it out for mails of authenticated users and local
-//! networks. A missing spam result counts as ham, a missing SPF or DMARC
+//! a header is read. If our authserv-id is known, only an
+//! `Authentication-Results` with that id counts (RFC 8601, section 5), so a
+//! copy that rspamd failed to remove is ignored. `X-Rspamd-Action` needs
+//! `extended_spam_headers = true`, and rspamd leaves it out for mails of
+//! authenticated users and local networks. A missing spam result counts as ham, a missing SPF or DMARC
 //! result as [`AuthResult::None`].
 
 use crate::interface::{AuthResult, CheckResults, SpamResult};
@@ -15,23 +17,30 @@ const AUTHENTICATION_RESULTS_HEADER: &str = "Authentication-Results";
 const ACTION_HEADER: &str = "X-Rspamd-Action";
 const SPAM_FLAG_HEADER: &str = "X-Spam";
 
-pub fn parse_check_results(message: &Message) -> CheckResults {
+/// `authserv_id` is the id our server writes into `Authentication-Results`.
+/// Without it, the topmost one is read, whoever wrote it.
+pub fn parse_check_results(message: &Message, authserv_id: Option<&str>) -> CheckResults {
     let headers = message.headers();
-    let first = |name: &'static str| -> Option<String> {
-        let header = headers.all(HeaderName::from(name)).next()?;
-        let text = String::from_utf8_lossy(header.raw_value());
-        Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    let values = |name: &'static str| {
+        headers.all(HeaderName::from(name)).map(|header| {
+            let text = String::from_utf8_lossy(header.raw_value());
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
     };
+    let first = |name: &'static str| values(name).next();
 
     let mut spf = AuthResult::None;
     let mut dmarc = AuthResult::None;
     let mut dmarc_domain = None;
-    if let Some(value) = first(AUTHENTICATION_RESULTS_HEADER) {
+    let ours = values(AUTHENTICATION_RESULTS_HEADER)
+        .map(|value| authentication_results(&value))
+        .find(|(id, _)| authserv_id.is_none_or(|ours| id.eq_ignore_ascii_case(ours)));
+    if let Some((_, results)) = ours {
         for MethodResult {
             method,
             result,
             header_from,
-        } in authentication_results(&value)
+        } in results
         {
             match method.as_str() {
                 "spf" => spf = result,
@@ -90,26 +99,30 @@ fn auth_result(value: &str) -> AuthResult {
     }
 }
 
-/// Splits an `Authentication-Results` value (RFC 8601) into its
-/// `method=result` entries. Comments are removed.
-fn authentication_results(value: &str) -> Vec<MethodResult> {
-    let mut parts = vec![String::new()];
+/// Splits an `Authentication-Results` value (RFC 8601) into its authserv-id
+/// and its `method=result` entries. Comments are removed.
+fn authentication_results(value: &str) -> (String, Vec<MethodResult>) {
+    let mut parts = vec![];
+    let mut current = String::new();
     let mut depth = 0usize;
     let mut quoted = false;
     for c in value.chars() {
         match c {
             '"' if depth == 0 => {
                 quoted = !quoted;
-                parts.last_mut().unwrap().push(c);
+                current.push(c);
             }
             '(' if !quoted => depth += 1,
             ')' if !quoted && depth > 0 => depth -= 1,
-            ';' if !quoted && depth == 0 => parts.push(String::new()),
-            _ if depth == 0 => parts.last_mut().unwrap().push(c),
+            ';' if !quoted && depth == 0 => parts.push(std::mem::take(&mut current)),
+            _ if depth == 0 => current.push(c),
             _ => {}
         }
     }
+    parts.push(current);
 
+    // The first part is the authserv-id, optionally followed by a version.
+    let authserv_id = parts[0].split_whitespace().next().unwrap_or("").to_string();
     let mut results: Vec<MethodResult> = Vec::new();
     for part in parts.iter().skip(1) {
         let Some((method, rest)) = part.split_once('=') else {
@@ -132,7 +145,7 @@ fn authentication_results(value: &str) -> Vec<MethodResult> {
             });
         }
     }
-    results
+    (authserv_id, results)
 }
 
 #[cfg(test)]
@@ -141,8 +154,31 @@ mod tests {
     use mail_parser::MessageParser;
 
     fn parse(headers: &str) -> CheckResults {
+        parse_from(headers, None)
+    }
+
+    fn parse_from(headers: &str, authserv_id: Option<&str>) -> CheckResults {
         let raw = format!("{headers}From: a@b.c\n\nx");
-        parse_check_results(&MessageParser::new().parse(raw.as_bytes()).unwrap())
+        parse_check_results(
+            &MessageParser::new().parse(raw.as_bytes()).unwrap(),
+            authserv_id,
+        )
+    }
+
+    #[test]
+    fn only_our_authentication_results_count() {
+        let headers = "Authentication-Results: evil.example; dmarc=pass header.from=b.c\n\
+Authentication-Results: MX.qed-verein.de 1; dmarc=fail header.from=b.c\n\
+Authentication-Results: mx.qed-verein.de; dmarc=pass header.from=b.c\n";
+        let ours = parse_from(headers, Some("mx.qed-verein.de"));
+        assert_eq!(ours.dmarc, AuthResult::Fail);
+        // Without an id, the topmost one is read.
+        assert_eq!(parse(headers).dmarc, AuthResult::Pass);
+
+        let foreign = "Authentication-Results: evil.example; dmarc=pass header.from=b.c\n";
+        let none = parse_from(foreign, Some("mx.qed-verein.de"));
+        assert_eq!(none.dmarc, AuthResult::None);
+        assert_eq!(none.dmarc_domain, None);
     }
 
     #[test]
@@ -217,7 +253,7 @@ mod tests {
         );
 
         let raw = b"Authentication-Results: mx; spf=\xff\xfe pass; dmarc=\xff\nFrom: a@b.c\n\nx";
-        parse_check_results(&MessageParser::new().parse(&raw[..]).unwrap());
+        parse_check_results(&MessageParser::new().parse(&raw[..]).unwrap(), Some("mx"));
     }
 
     #[test]

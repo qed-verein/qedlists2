@@ -17,6 +17,12 @@ database_url = "mysql://user:password@localhost/qeddb"
 # waiting for a retry and invalid addresses that were already reported.
 # state_db = "state.sqlite"
 
+# The authserv-id our server (rspamd) writes into `Authentication-Results`,
+# e.g. `mx.qed-verein.de` in `Authentication-Results: mx.qed-verein.de; ...`.
+# Only these headers are trusted. Without it, the topmost one is trusted,
+# whoever wrote it, and a warning is logged at start.
+# authserv_id = "mx.qed-verein.de"
+
 # SMTP server used for sending.
 # Use `smtps://` for TLS, or `smtp://...?tls=required` for STARTTLS.
 # smtp_url = "smtp://localhost:25"

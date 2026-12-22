@@ -150,7 +150,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 ### Ergebnisse der rspamd-Prüfungen (SPF, DMARC, Spam)
 
 - **Code:** `src/logic/rspamd.rs`
-- **Was/Wieso:** Wir lesen `Authentication-Results`, `X-Rspamd-Action` und `X-Spam`, statt selbst zu prüfen. Das ist nur sicher, wenn rspamd Kopien dieser Header entfernt, die der Absender mitgeschickt hat, sonst könnte sich jede:r ein "pass" ausstellen. `X-Rspamd-Action` wird nur mit `extended_spam_headers` gesetzt.
+- **Was/Wieso:** Wir lesen `Authentication-Results`, `X-Rspamd-Action` und `X-Spam`, statt selbst zu prüfen. Das ist nur sicher, wenn rspamd Kopien dieser Header entfernt, die der Absender mitgeschickt hat, sonst könnte sich jede:r ein "pass" ausstellen. `X-Rspamd-Action` wird nur mit `extended_spam_headers` gesetzt. Ist `authserv_id` eingestellt, zählt nur ein `Authentication-Results` mit dieser authserv-id (der erste Teil vor dem `;`), also eines, das unser Server geschrieben hat. Andere gelten als nicht vorhanden (DMARC `none`). Das schützt zusätzlich, falls rspamd eine Kopie doch nicht entfernt. Ohne `authserv_id` wird der oberste gelesen und beim Start gewarnt. Nachsehen, welche authserv-id rspamd schreibt, kann man in einer zugestellten Mail auf dem Server.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc8601 (`Authentication-Results`, Abschnitt 5: Entfernen gefälschter Kopien)
   - https://docs.rspamd.com/modules/milter_headers (`X-Rspamd-Action`, `extended_spam_headers`, Entfernen alter `Authentication-Results`)
