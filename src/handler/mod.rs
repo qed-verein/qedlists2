@@ -1,7 +1,7 @@
 //! Executes actions that were determined by the logic.
 use crate::idents::{IdentStore, IdentStoreError};
 use crate::interface::{InvalidAddress, MailAddress, Mailinglist};
-use crate::logic::{Action, Forward, Forwarder, IncomingMail, NotAccepted};
+use crate::logic::{Action, Forward, IncomingMail, NotAccepted, decide};
 use crate::notify::{Notification, Notifier, notify_or_log};
 use crate::scanner::{self, MailFolder};
 use crate::sender::{CONTROL_HEADER, SendError, Sender};
@@ -207,7 +207,7 @@ async fn process_mail(
         None => None,
     };
 
-    match Forwarder::process(list, &incoming, original.as_ref()) {
+    match decide(list, &incoming, original.as_ref()) {
         Action::Forward(forward) => {
             handle_forward(forward, list, store, sender, notifier, path, raw).await
         }

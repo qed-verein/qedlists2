@@ -6,7 +6,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### `From` ist immer eine unserer Adressen
 
-- **Code:** `Mailinglist::from_address`, `src/logic/mod.rs` (`Forwarder::process`), `src/sender/rewrite.rs`
+- **Code:** `Mailinglist::address_from`, `decide` (`src/logic/mod.rs`), `src/sender/rewrite.rs`
 - **Was/Wieso:** Wenn wir eine Mail mit dem originalen `From` weiterleiten, darf unser Server laut SPF nicht für diese Domain senden. Des Weiteren machen etwaige Änderungen an Headern eventuell die originale DKIM-Signatur kaputt. Mails von Domains mit strenger DMARC-Policy würden dann abgelehnt oder landen im Spam. Deshalb wird `From` auf eine Listen- oder Funktionsadresse umgeschrieben und der/die originale Absender:in woanders untergebracht (Displayname, `X-Original-From`, `Reply-To`).
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc7489 (DMARC)
@@ -131,12 +131,12 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Wer schreiben darf: `Policy` statt einzelner Schalter
 
-- **Code:** `Policy`, `Access`, `Unaccepted` (`src/interface/policy.rs`), `Forwarder::check_access` und `Forwarder::unaccepted` (`src/logic/mod.rs`), `QEDMailinglist::policy` (`src/qeddb/mailinglist.rs`)
+- **Code:** `Policy`, `Access`, `Unaccepted` (`src/interface/policy.rs`), `check_access` und `unaccepted` (`src/logic/mod.rs`), `QEDMailinglist::policy` (`src/qeddb/mailinglist.rs`)
 - **Was/Wieso:** Eine Liste beschreibt, wer neue Mails schicken darf (`senders`), wer über eine Ident antworten darf (`repliers`, `None` heißt: die Liste unterstützt keine Antworten, Mails an eine Ident werden sofort abgelehnt; `Some(Access::nobody())` heißt dagegen: Antworten gibt es, aber jede wird nicht angenommen, also z.B. zur Moderation zurückgehalten), welcher Spam gefiltert wird (`spam`) und was mit nicht angenommenen Mails passiert (`unaccepted`: zur Moderation zurückhalten oder ablehnen). Authentifizierung ist dabei bewusst nicht einstellbar: `Access::Only` prüft immer die authentifizierte Adresse (s.u.), `Access::Everyone` schaut sie nie an. Eine Liste kann also keiner Adresse vertrauen, die gefälscht sein könnte, und Listen wie Vorstand oder webmaster, an die jede:r schreiben darf, verlieren keine Mails, nur weil der Mailserver der Absender:in falsch konfiguriert ist. Eine unmoderierte Liste (`moderation_state = never`) ist `senders: Everyone` mit `spam: Ignore`. Neue Mails hält sie also nie zurück. Abgelehnt werden können bei ihr nur Antworten über eine Ident von jemandem, der nicht antworten darf (keine Empfänger:in oder DMARC schlägt fehl). Die werden zur Moderation zurückgehalten (`unaccepted: Hold`) statt abgelehnt. Dadurch können die Moderator:innen checken ob das eventuell nur eine falsche genutzte Adresse war. Spam wird nie abgelehnt, weil auch legitime Mails leicht als Spam eingestuft werden: Unmoderierte Listen ignorieren ihn (`SpamPolicy::Ignore`), moderierte Listen filtern ihn (`SpamPolicy::FilterSpam`) und halten ihn damit zur Moderation zurück.
 
 ### Authentifiziert wird `From` über DMARC
 
-- **Code:** `Forwarder::check_access` (`src/logic/mod.rs`)
+- **Code:** `check_access` (`src/logic/mod.rs`)
 - **Was/Wieso:** Bei `Access::Only` muss die `From`-Adresse erlaubt sein und DMARC muss `pass` ergeben. DMARC beweist, dass die Mail von der Domain in `From` kommt (über eine passende SPF- oder DKIM-Prüfung). Den Local Part kann keine dieser Prüfungen beweisen, dafür vertrauen wir dem Mailprovider des Mitglieds, dass er seine Nutzer:innen nur ihre eigenen Adressen verwenden lässt. Für die eigene Domain schicken nur Tools, die wir selbst kontrollieren. Den Envelope-Absender prüfen wir nicht:
   - Er wird den Empfänger:innen nicht gezeigt. Würden wir ihn prüfen, könnte ein erlaubtes Mitglied mit beliebigem `From` schreiben.
   - Er ist oft eine technische Adresse (Bounce-Adressen von Newsletter-Diensten, umgeschriebene Adressen bei Weiterleitungen).

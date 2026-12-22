@@ -226,164 +226,146 @@ impl IncomingMail {
     }
 }
 
-/// sans-io shaped state machine that handles the logic
-pub struct Forwarder;
+/// Decides what to do with a mail received for `list`. `original` is the
+/// stored original for the ident in `mail.recipient`, if there is one. This
+/// does no IO, the caller carries out the returned [`Action`].
+pub fn decide(
+    list: &impl Mailinglist,
+    mail: &IncomingMail,
+    original: Option<&StoredOriginal>,
+) -> Action {
+    let marker = list_marker(list);
+    if mail
+        .processed_by
+        .iter()
+        .any(|seen| seen.eq_ignore_ascii_case(&marker))
+    {
+        return Action::Reject(RejectReason::Loop);
+    }
+    let policy = list.policy();
+    if policy.spam.is_violated_by(mail.checks.spam) {
+        return unaccepted(&policy, NotAccepted::Spam(mail.checks.spam));
+    }
+    // A reply via ident goes to the (often external) original sender, so
+    // an out-of-office of a list member must not be relayed there. This is
+    // checked before sender and replier, so auto-replies from elsewhere
+    // don't bother the moderators either.
+    if mail.automatic && mail.recipient.ident().is_some() {
+        return Action::Reject(RejectReason::AutomaticReply);
+    }
+    let ident = mail.recipient.ident();
+    let access = match (ident, &policy.repliers) {
+        (None, _) => check_access(&policy.senders, mail, NotAccepted::UnknownSender),
+        (Some(_), None) => return Action::Reject(RejectReason::IdentOnListWithoutReplies),
+        (Some(_), Some(repliers)) => check_access(repliers, mail, NotAccepted::UnknownReplier),
+    };
+    if let Err(reason) = access {
+        return unaccepted(&policy, reason);
+    }
 
-impl Forwarder {
-    /// Decides what to do with a mail received for `list`. `original` is the
-    /// stored original for the ident in `mail.recipient`, if there is one.
-    pub fn process(
-        list: &impl Mailinglist,
-        mail: &IncomingMail,
-        original: Option<&StoredOriginal>,
-    ) -> Action {
-        let marker = list_marker(list);
-        if mail
-            .processed_by
-            .iter()
-            .any(|seen| seen.eq_ignore_ascii_case(&marker))
-        {
-            return Action::Reject(RejectReason::Loop);
-        }
-        let policy = list.policy();
-        if policy.spam.is_violated_by(mail.checks.spam) {
-            return Self::unaccepted(&policy, NotAccepted::Spam(mail.checks.spam));
-        }
-        // A reply via ident goes to the (often external) original sender, so
-        // an out-of-office of a list member must not be relayed there. This is
-        // checked before sender and replier, so auto-replies from elsewhere
-        // don't bother the moderators either.
-        if mail.automatic && mail.recipient.ident().is_some() {
-            return Action::Reject(RejectReason::AutomaticReply);
-        }
-        let ident = mail.recipient.ident();
-        let access = match (ident, &policy.repliers) {
-            (None, _) => Self::check_access(&policy.senders, mail, NotAccepted::UnknownSender),
-            (Some(_), None) => return Action::Reject(RejectReason::IdentOnListWithoutReplies),
-            (Some(_), Some(repliers)) => {
-                Self::check_access(repliers, mail, NotAccepted::UnknownReplier)
-            }
-        };
-        if let Err(reason) = access {
-            return Self::unaccepted(&policy, reason);
-        }
+    let from_with = |display_name: String| list.address_from().set_display_name(Some(display_name));
+    let forward = |from, to, recipients, reply_to, remember| {
+        Action::Forward(Forward {
+            from,
+            to,
+            recipients,
+            reply_to,
+            x_original_from: mail.from.clone(),
+            remember,
+            null_sender: mail.envelope_from.is_none(),
+        })
+    };
 
-        let from_with =
-            |display_name: String| list.address_from().set_display_name(Some(display_name));
-        let forward = |from, to, recipients, reply_to, remember| {
-            Action::Forward(Forward {
-                from,
-                to,
-                recipients,
-                reply_to,
-                x_original_from: mail.from.clone(),
-                remember,
-                null_sender: mail.envelope_from.is_none(),
-            })
-        };
+    if policy.repliers.is_none() {
         // Reply-To if set, otherwise From
-        let reply_address = if mail.reply_to.is_empty() {
-            vec![mail.from.clone()]
-        } else {
-            mail.reply_to.clone()
+        let reply_to = match (list.reply_to_original(), mail.reply_to.is_empty()) {
+            (false, _) => vec![],
+            (true, true) => vec![mail.from.clone()],
+            (true, false) => mail.reply_to.clone(),
         };
-        let forwarded_from = || from_with(list.displayname(&mail.from.attribution_name()));
-
-        let list_to = || vec![list.public_address()];
-
-        if policy.repliers.is_none() {
-            let reply_to = if list.reply_to_original() {
-                reply_address
-            } else {
-                vec![]
-            };
-            return forward(
-                forwarded_from(),
-                list_to(),
-                list.receivers(),
-                reply_to,
-                None,
-            );
-        }
-
-        if ident.is_none() {
-            if list.address_from().local_part().len() + 1 + IDENT_LENGTH > MAX_LOCAL_PART_LENGTH {
-                return Action::Reject(RejectReason::AddressTooLong);
-            }
-            // Replies go to a single Reply-To, otherwise to From.
-            let reply_target = match mail.reply_to.as_slice() {
-                [single] => single.clone(),
-                _ => mail.from.clone(),
-            };
-            let name = mail.from.attribution_name_replying_to(&reply_target);
-            let remember = StoredOriginal {
-                list: list.id(),
-                reply_to: vec![reply_target],
-            };
-            return forward(
-                from_with(list.displayname(&name)),
-                list_to(),
-                list.receivers(),
-                vec![],
-                Some(remember),
-            );
-        }
-
-        match original {
-            None => Action::Reject(RejectReason::UnknownIdent),
-            Some(original) if !original.list.eq_ignore_ascii_case(&list.id()) => {
-                Action::Reject(RejectReason::IdentOfOtherList)
-            }
-            Some(original) => forward(
-                from_with(list.reply_displayname()),
-                original.reply_to.clone(),
-                original
-                    .reply_to
-                    .iter()
-                    .cloned()
-                    .chain(
-                        list.receivers()
-                            .into_iter()
-                            .filter(|receiver| *receiver != mail.from),
-                    )
-                    .collect(),
-                vec![],
-                None,
-            ),
-        }
+        return forward(
+            from_with(list.displayname(&mail.from.attribution_name())),
+            vec![list.public_address()],
+            list.receivers(),
+            reply_to,
+            None,
+        );
     }
 
-    /// Whether `access` admits the mail. [`Access::Only`] checks the `From`
-    /// address and the DMARC result. Only `From` which was authenticated by
-    /// DMARC can be trusted.
-    fn check_access(
-        access: &Access,
-        mail: &IncomingMail,
-        unknown: fn(MailAddress) -> NotAccepted,
-    ) -> Result<(), NotAccepted> {
-        match access {
-            Access::Everyone => Ok(()),
-            Access::Only(allowed) if !allowed.contains(&mail.from) => {
-                Err(unknown(mail.from.clone()))
-            }
-            Access::Only(_) if mail.checks.dmarc != AuthResult::Pass => {
-                Err(NotAccepted::Unauthenticated {
-                    address: mail.from.clone(),
-                    dmarc: mail.checks.dmarc,
-                })
-            }
-            Access::Only(_) => Ok(()),
+    if ident.is_none() {
+        if list.address_from().local_part().len() + 1 + IDENT_LENGTH > MAX_LOCAL_PART_LENGTH {
+            return Action::Reject(RejectReason::AddressTooLong);
         }
+        // Replies go to a single Reply-To, otherwise to From.
+        let reply_target = match mail.reply_to.as_slice() {
+            [single] => single.clone(),
+            _ => mail.from.clone(),
+        };
+        let name = mail.from.attribution_name_replying_to(&reply_target);
+        let remember = StoredOriginal {
+            list: list.id(),
+            reply_to: vec![reply_target],
+        };
+        return forward(
+            from_with(list.displayname(&name)),
+            vec![list.public_address()],
+            list.receivers(),
+            vec![],
+            Some(remember),
+        );
     }
 
-    fn unaccepted(policy: &Policy, reason: NotAccepted) -> Action {
-        match &policy.unaccepted {
-            Unaccepted::Hold { moderators } => Action::HoldForModeration {
-                moderators: moderators.clone(),
-                reason,
-            },
-            Unaccepted::Reject => Action::Reject(RejectReason::NotAccepted(reason)),
+    match original {
+        None => Action::Reject(RejectReason::UnknownIdent),
+        Some(original) if !original.list.eq_ignore_ascii_case(&list.id()) => {
+            Action::Reject(RejectReason::IdentOfOtherList)
         }
+        Some(original) => forward(
+            from_with(list.reply_displayname()),
+            original.reply_to.clone(),
+            original
+                .reply_to
+                .iter()
+                .cloned()
+                .chain(
+                    list.receivers()
+                        .into_iter()
+                        .filter(|receiver| *receiver != mail.from),
+                )
+                .collect(),
+            vec![],
+            None,
+        ),
+    }
+}
+
+/// Whether `access` admits the mail. [`Access::Only`] checks the `From`
+/// address and the DMARC result. Only a `From` which was authenticated by
+/// DMARC can be trusted.
+fn check_access(
+    access: &Access,
+    mail: &IncomingMail,
+    unknown: fn(MailAddress) -> NotAccepted,
+) -> Result<(), NotAccepted> {
+    let dmarc = mail.checks.dmarc;
+    match access {
+        Access::Everyone => Ok(()),
+        Access::Only(allowed) if !allowed.contains(&mail.from) => Err(unknown(mail.from.clone())),
+        Access::Only(_) if dmarc != AuthResult::Pass => Err(NotAccepted::Unauthenticated {
+            address: mail.from.clone(),
+            dmarc,
+        }),
+        Access::Only(_) => Ok(()),
+    }
+}
+
+fn unaccepted(policy: &Policy, reason: NotAccepted) -> Action {
+    match &policy.unaccepted {
+        Unaccepted::Hold { moderators } => Action::HoldForModeration {
+            moderators: moderators.clone(),
+            reason,
+        },
+        Unaccepted::Reject => Action::Reject(RejectReason::NotAccepted(reason)),
     }
 }
 
@@ -431,7 +413,7 @@ mod tests {
     fn new_request_to_function_list() {
         let list = MockMailinglist::vorstand();
         let incoming = mail("max@example.org", "vorstand@qed-verein.de");
-        let forward = forward(Forwarder::process(&list, &incoming, None));
+        let forward = forward(decide(&list, &incoming, None));
 
         assert_eq!(forward.from.address(), "vorstand@qed-verein.de");
         assert_eq!(
@@ -503,7 +485,7 @@ mod tests {
             list: "id-vorstand".into(),
             reply_to: vec![addr("max@example.org")],
         };
-        let forward = forward(Forwarder::process(&list, &incoming, Some(&original)));
+        let forward = forward(decide(&list, &incoming, Some(&original)));
 
         assert_eq!(forward.from.address(), "vorstand@qed-verein.de");
         assert_eq!(forward.from.display_name(), Some("QED-Vorstand"));
@@ -549,7 +531,7 @@ mod tests {
         let list = moderated_vorstand(&["evil@example.org"]);
         let incoming = mail("evil@example.org", "vorstand+abc@qed-verein.de");
         assert_eq!(
-            Forwarder::process(&list, &incoming, Some(&original())),
+            decide(&list, &incoming, Some(&original())),
             held(NotAccepted::UnknownReplier(addr("evil@example.org")))
         );
     }
@@ -561,13 +543,13 @@ mod tests {
         list.policy.repliers = Some(Access::nobody());
         let incoming = mail("v1@qed-verein.de", "vorstand+abc@qed-verein.de");
         assert_eq!(
-            Forwarder::process(&list, &incoming, Some(&original())),
+            decide(&list, &incoming, Some(&original())),
             held(NotAccepted::UnknownReplier(addr("v1@qed-verein.de")))
         );
         // without replies the ident is rejected before any moderation
         list.policy.repliers = None;
         assert_eq!(
-            Forwarder::process(&list, &incoming, Some(&original())),
+            decide(&list, &incoming, Some(&original())),
             Action::Reject(RejectReason::IdentOnListWithoutReplies)
         );
     }
@@ -576,7 +558,7 @@ mod tests {
     fn replies_do_not_need_to_be_allowed_senders() {
         let list = moderated_vorstand(&[]);
         let incoming = mail("v1@qed-verein.de", "vorstand+abc@qed-verein.de");
-        forward(Forwarder::process(&list, &incoming, Some(&original())));
+        forward(decide(&list, &incoming, Some(&original())));
     }
 
     #[test]
@@ -584,7 +566,7 @@ mod tests {
         let list = MockMailinglist::vorstand();
         let incoming = mail("evil@example.org", "vorstand+abc@qed-verein.de");
         assert_eq!(
-            Forwarder::process(&list, &incoming, Some(&original())),
+            decide(&list, &incoming, Some(&original())),
             Action::Reject(RejectReason::NotAccepted(NotAccepted::UnknownReplier(
                 addr("evil@example.org")
             )))
@@ -599,7 +581,7 @@ mod tests {
             let mut incoming = mail("v1@qed-verein.de", "vorstand+abc@qed-verein.de");
             incoming.checks.dmarc = dmarc;
             assert_eq!(
-                Forwarder::process(&list, &incoming, Some(&original())),
+                decide(&list, &incoming, Some(&original())),
                 Action::Reject(RejectReason::NotAccepted(NotAccepted::Unauthenticated {
                     address: addr("v1@qed-verein.de"),
                     dmarc,
@@ -615,7 +597,7 @@ mod tests {
         let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
         incoming.from = addr("other@example.org");
         assert_eq!(
-            Forwarder::process(&list, &incoming, None),
+            decide(&list, &incoming, None),
             held(NotAccepted::UnknownSender(addr("other@example.org")))
         );
         // and an allowed From has to be authenticated
@@ -623,7 +605,7 @@ mod tests {
         incoming.checks.dmarc = AuthResult::None;
         incoming.checks.spf = AuthResult::Pass;
         assert_eq!(
-            Forwarder::process(&list, &incoming, None),
+            decide(&list, &incoming, None),
             held(NotAccepted::Unauthenticated {
                 address: addr("max@example.org"),
                 dmarc: AuthResult::None
@@ -649,7 +631,7 @@ mod tests {
         let list = MockMailinglist::vorstand();
         let incoming = mail("v1@qed-verein.de", "vorstand+abc@qed-verein.de");
         assert_eq!(
-            Forwarder::process(&list, &incoming, None),
+            decide(&list, &incoming, None),
             Action::Reject(RejectReason::UnknownIdent)
         );
         let foreign = StoredOriginal {
@@ -657,7 +639,7 @@ mod tests {
             reply_to: vec![addr("max@example.org")],
         };
         assert_eq!(
-            Forwarder::process(&list, &incoming, Some(&foreign)),
+            decide(&list, &incoming, Some(&foreign)),
             Action::Reject(RejectReason::IdentOfOtherList)
         );
     }
@@ -673,14 +655,14 @@ mod tests {
         let mut incoming = mail("v1@qed-verein.de", "vorstand+abc@qed-verein.de");
         incoming.automatic = true;
         assert_eq!(
-            Forwarder::process(&list, &incoming, Some(&original)),
+            decide(&list, &incoming, Some(&original)),
             Action::Reject(RejectReason::AutomaticReply)
         );
         // from someone else: rejected as well, not held for moderation
         let mut incoming = mail("evil@example.org", "vorstand+abc@qed-verein.de");
         incoming.automatic = true;
         assert_eq!(
-            Forwarder::process(&list, &incoming, Some(&original)),
+            decide(&list, &incoming, Some(&original)),
             Action::Reject(RejectReason::AutomaticReply)
         );
     }
@@ -729,7 +711,7 @@ mod tests {
             "wuerzburg27-teilis+abc@lists.qed-verein.de",
         );
         assert_eq!(
-            Forwarder::process(&list, &incoming, None),
+            decide(&list, &incoming, None),
             Action::Reject(RejectReason::IdentOnListWithoutReplies)
         );
     }
@@ -742,7 +724,7 @@ mod tests {
             "orga@qed-verein.de",
             "wuerzburg27-teilis@lists.qed-verein.de",
         );
-        let forward = forward(Forwarder::process(&list, &incoming, None));
+        let forward = forward(decide(&list, &incoming, None));
         assert_eq!(forward.from.address(), "wuerzburg27@lists.qed-verein.de");
         assert_eq!(forward.from.display_name(), Some("Orgas Würzburg27"));
         assert_eq!(
@@ -765,7 +747,7 @@ mod tests {
             "wuerzburg27-teilis@lists.qed-verein.de",
         );
         assert!(matches!(
-            Forwarder::process(&list, &incoming, None),
+            decide(&list, &incoming, None),
             Action::HoldForModeration { .. }
         ));
     }
@@ -778,7 +760,7 @@ mod tests {
             "t1@qed-verein.de",
             "wuerzburg27-austausch@lists.qed-verein.de",
         );
-        let forward = forward(Forwarder::process(&list, &incoming, None));
+        let forward = forward(decide(&list, &incoming, None));
         assert_eq!(
             forward.from.address(),
             "wuerzburg27-austausch@lists.qed-verein.de"
@@ -795,7 +777,7 @@ mod tests {
     fn legacy_list_sets_reply_to() {
         let list = MockMailinglist::legacy();
         let mut incoming = mail("vorstand@qed-verein.de", "newsletter@lists.qed-verein.de");
-        let forward = forward(Forwarder::process(&list, &incoming.clone(), None));
+        let forward = forward(decide(&list, &incoming.clone(), None));
         assert_eq!(forward.from.address(), "no-reply@qed-verein.de");
         assert_eq!(
             forward.from.display_name(),
@@ -809,7 +791,7 @@ mod tests {
     }
 
     fn forward_of(list: &MockMailinglist, incoming: &IncomingMail) -> Forward {
-        forward(Forwarder::process(list, incoming, None))
+        forward(decide(list, incoming, None))
     }
 
     #[test]
@@ -818,7 +800,7 @@ mod tests {
         let mut incoming = mail("max@example.org", "vorstand@qed-verein.de");
         incoming.processed_by = vec!["ID-Vorstand.qed-verein.de".into()];
         assert_eq!(
-            Forwarder::process(&list, &incoming, None),
+            decide(&list, &incoming, None),
             Action::Reject(RejectReason::Loop)
         );
         // went through another list in between
@@ -827,7 +809,7 @@ mod tests {
             "id-vorstand.qed-verein.de".into(),
         ];
         assert_eq!(
-            Forwarder::process(&list, &incoming, None),
+            decide(&list, &incoming, None),
             Action::Reject(RejectReason::Loop)
         );
     }
@@ -843,7 +825,7 @@ mod tests {
         let mut list = moderated_vorstand(&["max@example.org"]);
         list.policy.spam = SpamPolicy::FilterSpam;
         assert_eq!(
-            Forwarder::process(&list, &spam(), None),
+            decide(&list, &spam(), None),
             held(NotAccepted::Spam(SpamResult::Spam))
         );
     }
@@ -853,7 +835,7 @@ mod tests {
         let mut list = MockMailinglist::vorstand();
         list.policy.spam = SpamPolicy::FilterSpam;
         assert_eq!(
-            Forwarder::process(&list, &spam(), None),
+            decide(&list, &spam(), None),
             Action::Reject(RejectReason::NotAccepted(NotAccepted::Spam(
                 SpamResult::Spam
             )))
@@ -884,7 +866,7 @@ mod tests {
     fn bounces_are_held_by_moderated_lists() {
         let list = moderated_vorstand(&["max@example.org"]);
         assert_eq!(
-            Forwarder::process(&list, &bounce("vorstand@qed-verein.de"), None),
+            decide(&list, &bounce("vorstand@qed-verein.de"), None),
             held(NotAccepted::UnknownSender(addr(
                 "mailer-daemon@example.org"
             )))
@@ -916,7 +898,7 @@ Authentication-Results: mx; spf=pass; dmarc=fail\nX-Rspamd-Action: add header\n\
         list.from_address = MailAddress::new(&format!("{local}@qed-verein.de")).unwrap();
         let incoming = mail("max@example.org", "vorstand@qed-verein.de");
         assert_eq!(
-            Forwarder::process(&list, &incoming, None),
+            decide(&list, &incoming, None),
             Action::Reject(RejectReason::AddressTooLong)
         );
     }
