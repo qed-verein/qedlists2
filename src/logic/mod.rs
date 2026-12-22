@@ -137,7 +137,7 @@ fn to_mail_address(mbox: Mailbox) -> Option<MailAddress> {
 }
 
 /// Strips whitespace and the angle brackets of envelope headers like `<a@b>`.
-fn envelope_text(raw: &[u8]) -> Option<&str> {
+pub fn envelope_text(raw: &[u8]) -> Option<&str> {
     let text = std::str::from_utf8(raw).ok()?.trim();
     let text = text
         .strip_prefix('<')

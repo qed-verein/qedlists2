@@ -1,7 +1,7 @@
 //! Executes actions that were determined by the logic.
 use crate::idents::{IdentStore, IdentStoreError};
 use crate::interface::{InvalidAddress, MailAddress, Mailinglist};
-use crate::logic::{Action, Forward, IncomingMail, NotAccepted, decide};
+use crate::logic::{Action, Forward, IncomingMail, NotAccepted, decide, envelope_text};
 use crate::notify::{Notification, Notifier, notify_or_log};
 use crate::scanner::{self, MailFolder};
 use crate::sender::{CONTROL_HEADER, SendError, Sender};
@@ -52,12 +52,11 @@ impl HandleError {
 pub async fn give_up(
     path: &Path,
     reason: &dyn Display,
+    owner: &MailAddress,
     notifier: &impl Notifier,
 ) -> std::io::Result<Outcome> {
     error!("Giving up on {path:?}: {reason}");
-    let control_mail = is_control_mail(path).await;
-    // A folder of its own rather than `rejected`, so that mails the list refused
-    // stay distinguishable from mails we failed to handle.
+    let control_mail = is_control_mail(path, owner).await;
     let target = scanner::move_to(path, MailFolder::Failed).await?;
     // Our own notification failing again would create the next one.
     if !control_mail {
@@ -73,18 +72,28 @@ pub async fn give_up(
     Ok(Outcome::Failed)
 }
 
-async fn is_control_mail(path: &Path) -> bool {
+/// Whether the mail is one of our own notifications ([`CONTROL_HEADER`]).
+/// Anyone can set the header, so it only counts if the envelope sender is
+/// `owner`, which we send everything from.
+async fn is_control_mail(path: &Path, owner: &MailAddress) -> bool {
     let Ok(raw) = tokio::fs::read(path).await else {
         return false;
     };
     MessageParser::new()
         .parse_headers(&raw)
         .is_some_and(|message| {
-            message
-                .headers()
+            let headers = message.headers();
+            let marked = headers
                 .all(HeaderName::from(CONTROL_HEADER))
                 .next()
-                .is_some()
+                .is_some();
+            let from_owner = headers
+                .all(HeaderName::ReturnPath)
+                .next()
+                .and_then(|header| envelope_text(header.raw_value()))
+                .and_then(|text| MailAddress::new(text).ok())
+                .is_some_and(|sender| sender == *owner);
+            marked && from_owner
         })
 }
 
@@ -102,7 +111,7 @@ pub async fn handle_mail(
     path: &Path,
 ) -> Result<Outcome, HandleError> {
     match process_mail(list, store, sender, notifier, path).await {
-        Err(e) if e.is_permanent() => Ok(give_up(path, &e, notifier).await?),
+        Err(e) if e.is_permanent() => Ok(give_up(path, &e, sender.owner(), notifier).await?),
         result => result,
     }
 }
@@ -568,15 +577,19 @@ mod tests {
     async fn failing_control_mails_are_not_notified_about() {
         let s = setup("control").await;
         let list = list_with_receivers(&["unknown@qed-verein.de"]);
-        let path = s.mailbox.join(MailFolder::New).join("1");
-        std::fs::write(
-            &path,
-            format!(
-                "Return-Path: <webmaster@qed-verein.de>\nDelivered-To: wuerzburg27-austausch@lists.qed-verein.de\n\
+        let write = |name: &str, envelope_from: &str| {
+            let path = s.mailbox.join(MailFolder::New).join(name);
+            std::fs::write(
+                &path,
+                format!(
+                    "Return-Path: <{envelope_from}>\nDelivered-To: wuerzburg27-austausch@lists.qed-verein.de\n\
 Authentication-Results: mx; dmarc=pass\nFrom: t1@qed-verein.de\n{CONTROL_HEADER}: yes\n\nText\n"
-            ),
-        )
-        .unwrap();
+                ),
+            )
+            .unwrap();
+            path
+        };
+        let path = write("ours", "WEBMASTER@qed-verein.de");
         assert_eq!(
             handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
                 .await
@@ -584,6 +597,16 @@ Authentication-Results: mx; dmarc=pass\nFrom: t1@qed-verein.de\n{CONTROL_HEADER}
             Outcome::Failed
         );
         assert!(s.notifier.sent().is_empty());
+
+        // Anyone can add the header, it only counts on mails from the owner.
+        let path = write("forged", "t1@qed-verein.de");
+        assert_eq!(
+            handle_mail(&list, &s.store, &s.sender, &s.notifier, &path)
+                .await
+                .unwrap(),
+            Outcome::Failed
+        );
+        assert_eq!(s.notifier.sent().len(), 1);
     }
 
     #[tokio::test]

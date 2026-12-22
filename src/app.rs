@@ -207,7 +207,7 @@ impl<S: ListSource, N: Notifier> App<S, N> {
     }
 
     async fn give_up(&self, path: &Path, reason: &dyn std::fmt::Display) {
-        match give_up(path, reason, &self.notifier).await {
+        match give_up(path, reason, self.sender.owner(), &self.notifier).await {
             Ok(_) => self.forget_retry(path).await,
             Err(io) => error!("Could not move {path:?} to failed: {io}"),
         }
