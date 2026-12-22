@@ -363,14 +363,14 @@ pub fn decide(
 }
 
 /// Whether `access` admits the mail. [`Access::Only`] checks the `From`
-/// address and the DMARC result. Only a `From` which was authenticated by
-/// DMARC can be trusted.
+/// address and the DMARC result for it. Only a `From` which was
+/// authenticated by DMARC can be trusted.
 fn check_access(
     access: &Access,
     mail: &IncomingMail,
     unknown: fn(MailAddress) -> NotAccepted,
 ) -> Result<(), NotAccepted> {
-    let dmarc = mail.checks.dmarc;
+    let dmarc = mail.checks.dmarc_for(&mail.from);
     match access {
         Access::Everyone => Ok(()),
         Access::Only(allowed) if !allowed.contains(&mail.from) => Err(unknown(mail.from.clone())),
@@ -404,18 +404,20 @@ mod tests {
     }
 
     fn mail(envelope_from: &str, recipient: &str) -> IncomingMail {
+        let from = MailAddress::with_name("Max Muster", envelope_from).unwrap();
         IncomingMail {
             envelope_from: Some(addr(envelope_from)),
             recipient: addr(recipient),
-            from: MailAddress::with_name("Max Muster", envelope_from).unwrap(),
             reply_to: vec![],
             processed_by: vec![],
             // `From` authenticated, no spam
             checks: CheckResults {
                 spf: AuthResult::Pass,
                 dmarc: AuthResult::Pass,
+                dmarc_domain: Some(from.domain().to_string()),
                 spam: SpamResult::Ham,
             },
+            from,
             automatic: false,
         }
     }
@@ -637,7 +639,32 @@ mod tests {
         // whatever the envelope sender is
         let mut incoming = mail("bounces+123@mailer.example.net", "vorstand@qed-verein.de");
         incoming.from = addr("max@example.org");
+        incoming.checks.dmarc_domain = Some("example.org".into());
         forward_of(&list, &incoming);
+    }
+
+    #[test]
+    fn dmarc_pass_for_another_domain_does_not_authenticate() {
+        // rspamd checked a different From than we read
+        let list = moderated_vorstand(&["v1@qed-verein.de"]);
+        let mut incoming = mail("v1@qed-verein.de", "vorstand@qed-verein.de");
+        incoming.checks.dmarc_domain = Some("attacker.org".into());
+        assert_eq!(
+            decide(&list, &incoming, None),
+            held(NotAccepted::Unauthenticated {
+                address: addr("v1@qed-verein.de"),
+                dmarc: AuthResult::None
+            })
+        );
+        let list = MockMailinglist::vorstand();
+        let mut incoming = mail("v1@qed-verein.de", "vorstand+abc@qed-verein.de");
+        incoming.checks.dmarc_domain = None;
+        assert!(matches!(
+            decide(&list, &incoming, Some(&original())),
+            Action::Reject(RejectReason::NotAccepted(
+                NotAccepted::Unauthenticated { .. }
+            ))
+        ));
     }
 
     #[test]
@@ -909,6 +936,7 @@ Authentication-Results: mx; spf=pass; dmarc=fail\nX-Rspamd-Action: add header\n\
             CheckResults {
                 spf: AuthResult::Pass,
                 dmarc: AuthResult::Fail,
+                dmarc_domain: None,
                 spam: SpamResult::Spam,
             }
         );

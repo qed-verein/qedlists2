@@ -25,11 +25,20 @@ pub fn parse_check_results(message: &Message) -> CheckResults {
 
     let mut spf = AuthResult::None;
     let mut dmarc = AuthResult::None;
+    let mut dmarc_domain = None;
     if let Some(value) = first(AUTHENTICATION_RESULTS_HEADER) {
-        for (method, result) in authentication_results(&value) {
+        for MethodResult {
+            method,
+            result,
+            header_from,
+        } in authentication_results(&value)
+        {
             match method.as_str() {
                 "spf" => spf = result,
-                "dmarc" => dmarc = result,
+                "dmarc" => {
+                    dmarc = result;
+                    dmarc_domain = header_from;
+                }
                 _ => {}
             }
         }
@@ -46,8 +55,18 @@ pub fn parse_check_results(message: &Message) -> CheckResults {
     CheckResults {
         spf,
         dmarc,
+        dmarc_domain,
         spam: by_action.max(by_flag),
     }
+}
+
+/// One `method=result` entry of `Authentication-Results`.
+#[derive(Debug, PartialEq, Eq)]
+struct MethodResult {
+    method: String,
+    result: AuthResult,
+    /// The `header.from` property: the `From` domain that was checked.
+    header_from: Option<String>,
 }
 
 fn spam_result_of_action(action: &str) -> SpamResult {
@@ -72,8 +91,8 @@ fn auth_result(value: &str) -> AuthResult {
 }
 
 /// Splits an `Authentication-Results` value (RFC 8601) into its
-/// `(method, result)` pairs.
-fn authentication_results(value: &str) -> Vec<(String, AuthResult)> {
+/// `method=result` entries. Comments are removed.
+fn authentication_results(value: &str) -> Vec<MethodResult> {
     let mut parts = vec![String::new()];
     let mut depth = 0usize;
     let mut quoted = false;
@@ -91,17 +110,26 @@ fn authentication_results(value: &str) -> Vec<(String, AuthResult)> {
         }
     }
 
-    let mut results: Vec<(String, AuthResult)> = Vec::new();
+    let mut results: Vec<MethodResult> = Vec::new();
     for part in parts.iter().skip(1) {
         let Some((method, rest)) = part.split_once('=') else {
             continue;
         };
-        let Some(result) = rest.split_whitespace().next() else {
+        let mut words = rest.split_whitespace();
+        let Some(result) = words.next() else {
             continue;
         };
+        let header_from = words
+            .filter_map(|word| word.split_once('='))
+            .find(|(property, _)| property.eq_ignore_ascii_case("header.from"))
+            .map(|(_, domain)| domain.trim_matches('"').to_string());
         let method = method.trim().to_ascii_lowercase();
-        if !results.iter().any(|(known, _)| *known == method) {
-            results.push((method, auth_result(result)));
+        if !results.iter().any(|known| known.method == method) {
+            results.push(MethodResult {
+                method,
+                result: auth_result(result),
+                header_from,
+            });
         }
     }
     results
@@ -134,6 +162,19 @@ mod tests {
         );
         assert_eq!(results.spf, AuthResult::SoftFail);
         assert_eq!(results.dmarc, AuthResult::Pass);
+        assert_eq!(results.dmarc_domain.as_deref(), Some("example.org"));
+    }
+
+    #[test]
+    fn dmarc_domain_is_only_read_from_the_dmarc_result() {
+        let results = parse(
+            "Authentication-Results: mx; spf=pass header.from=evil.org; \
+             dmarc=pass (header.from=comment.org) policy.x=1 HEADER.FROM=\"example.org\"\n",
+        );
+        assert_eq!(results.dmarc_domain.as_deref(), Some("example.org"));
+        let results = parse("Authentication-Results: mx; dmarc=pass\n");
+        assert_eq!(results.dmarc, AuthResult::Pass);
+        assert_eq!(results.dmarc_domain, None);
     }
 
     #[test]

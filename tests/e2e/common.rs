@@ -234,10 +234,12 @@ impl Incoming {
     }
 
     pub fn render(&self) -> String {
+        // rspamd names the `From` domain it checked
+        let from_domain = self.from.rsplit('@').next().unwrap().trim_end_matches('>');
         format!(
             "Return-Path: <{}>\n\
              Delivered-To: {}\n\
-             Authentication-Results: mx.{DOMAIN}; dmarc={}\n\
+             Authentication-Results: mx.{DOMAIN}; dmarc={} header.from={from_domain}\n\
              From: {}\n\
              To: {}\n\
              Subject: {}\n\

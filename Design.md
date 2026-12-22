@@ -136,11 +136,13 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Authentifiziert wird `From` über DMARC
 
-- **Code:** `check_access` (`src/logic/mod.rs`)
+- **Code:** `check_access` (`src/logic/mod.rs`), `CheckResults::dmarc_for` (`src/interface/spam.rs`)
 - **Was/Wieso:** Bei `Access::Only` muss die `From`-Adresse erlaubt sein und DMARC muss `pass` ergeben. DMARC beweist, dass die Mail von der Domain in `From` kommt (über eine passende SPF- oder DKIM-Prüfung). Den Local Part kann keine dieser Prüfungen beweisen, dafür vertrauen wir dem Mailprovider des Mitglieds, dass er seine Nutzer:innen nur ihre eigenen Adressen verwenden lässt. Für die eigene Domain schicken nur Tools, die wir selbst kontrollieren. Den Envelope-Absender prüfen wir nicht:
   - Er wird den Empfänger:innen nicht gezeigt. Würden wir ihn prüfen, könnte ein erlaubtes Mitglied mit beliebigem `From` schreiben.
   - Er ist oft eine technische Adresse (Bounce-Adressen von Newsletter-Diensten, umgeschriebene Adressen bei Weiterleitungen).
   - SPF allein beweist weniger als DMARC: Ein SPF-Eintrag, der geteilte Server eines Hosters erlaubt, lässt auch dessen andere Kund:innen durch. Ein SPF-Pass mit derselben Domain wie `From` ist ohnehin schon ein DMARC-Pass, sofern die Domain einen DMARC-Eintrag hat. Wir gehen davon aus, dass alle Mailprovider unserer Mitglieder DMARC, DKIM und SPF richtig veröffentlichen. Wo das nicht stimmt, werden Mails von Mitgliedern auf moderierten Listen zurückgehalten. Das fällt dann im Hold-Ordner auf.
+
+  Das DMARC-Ergebnis zählt nur, wenn es für die Domain unseres `From` gilt: rspamd schreibt die geprüfte Domain als `header.from=` dazu. Fehlt sie oder ist es eine andere, gilt die Mail als nicht authentifiziert (`AuthResult::None`). Sonst würden wir uns darauf verlassen, dass rspamd und `mail-parser` bei jedem (auch absichtlich kaputten) `From` dieselbe Adresse herauslesen.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc7489 (DMARC, Abschnitt 3.1: Alignment)
   - https://www.rfc-editor.org/rfc/rfc7208 (SPF)

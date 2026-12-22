@@ -355,8 +355,9 @@ mod tests {
         from: &str,
     ) -> PathBuf {
         let path = mailbox.join(MailFolder::New).join(name);
+        let domain = from.rsplit('@').next().unwrap().trim_end_matches('>');
         let mail = format!(
-            "Return-Path: <{envelope_from}>\nDelivered-To: {recipient}\nAuthentication-Results: mx; dmarc=pass\nFrom: {from}\nTo: {recipient}\nSubject: Hallo\n\nText\n"
+            "Return-Path: <{envelope_from}>\nDelivered-To: {recipient}\nAuthentication-Results: mx; dmarc=pass header.from={domain}\nFrom: {from}\nTo: {recipient}\nSubject: Hallo\n\nText\n"
         );
         std::fs::write(&path, mail).unwrap();
         path
@@ -583,7 +584,7 @@ mod tests {
                 &path,
                 format!(
                     "Return-Path: <{envelope_from}>\nDelivered-To: wuerzburg27-austausch@lists.qed-verein.de\n\
-Authentication-Results: mx; dmarc=pass\nFrom: t1@qed-verein.de\n{CONTROL_HEADER}: yes\n\nText\n"
+Authentication-Results: mx; dmarc=pass header.from=qed-verein.de\nFrom: t1@qed-verein.de\n{CONTROL_HEADER}: yes\n\nText\n"
                 ),
             )
             .unwrap();

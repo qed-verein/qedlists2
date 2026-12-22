@@ -1,3 +1,5 @@
+use super::MailAddress;
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 pub enum AuthResult {
     Pass,
@@ -18,11 +20,25 @@ pub enum SpamResult {
     Spam,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CheckResults {
     pub spf: AuthResult,
     pub dmarc: AuthResult,
+    /// The `From` domain the DMARC result is for (`header.from`).
+    pub dmarc_domain: Option<String>,
     pub spam: SpamResult,
+}
+
+impl CheckResults {
+    /// The DMARC result for `from`. A result for another domain does not
+    /// count ([`AuthResult::None`]): then the checker read a different
+    /// `From` than we did, so its result says nothing about ours.
+    pub fn dmarc_for(&self, from: &MailAddress) -> AuthResult {
+        match &self.dmarc_domain {
+            Some(domain) if domain.eq_ignore_ascii_case(from.domain()) => self.dmarc,
+            _ => AuthResult::None,
+        }
+    }
 }
 
 /// Which mails count as spam. Spam is not accepted: what happens to it is
@@ -65,5 +81,25 @@ mod tests {
         assert!(!filter_suspicious.is_violated_by(Ham));
         assert!(filter_suspicious.is_violated_by(Suspicious));
         assert!(filter_suspicious.is_violated_by(Spam));
+    }
+
+    #[test]
+    fn dmarc_only_counts_for_its_domain() {
+        let checks = CheckResults {
+            dmarc: AuthResult::Pass,
+            dmarc_domain: Some("Example.org".into()),
+            ..Default::default()
+        };
+        let from = |a: &str| MailAddress::new(a).unwrap();
+        assert_eq!(checks.dmarc_for(&from("a@example.ORG")), AuthResult::Pass);
+        assert_eq!(checks.dmarc_for(&from("a@qed-verein.de")), AuthResult::None);
+        let without_domain = CheckResults {
+            dmarc_domain: None,
+            ..checks
+        };
+        assert_eq!(
+            without_domain.dmarc_for(&from("a@example.org")),
+            AuthResult::None
+        );
     }
 }
