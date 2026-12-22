@@ -9,7 +9,7 @@ mod rspamd;
 pub const LIST_MARKER_HEADER: &str = "X-Qedlists-List";
 
 /// Length of the idents that are added to the address of a list, see
-/// [`Forward::remember`].
+/// [`Forward::add_ident`].
 pub const IDENT_LENGTH: usize = 12;
 
 /// Maximum length of the local part of an address (RFC 5321).
@@ -52,7 +52,7 @@ pub struct Forward {
     pub reply_to: Vec<MailAddress>,
     pub x_original_from: MailAddress,
     /// If set, the original has to be stored and the resulting ident has to be
-    /// added to `from`.
+    /// added with [`Forward::add_ident`].
     pub remember: Option<StoredOriginal>,
     /// Send with the empty envelope sender instead of the owner, because the
     /// mail itself came with one (a bounce). Bounces of it are then dropped
@@ -63,6 +63,30 @@ pub struct Forward {
     /// list's address: no `List-*` headers, no `Precedence: list` and no
     /// `X-Auto-Response-Suppress`.
     pub reply: bool,
+}
+
+impl Forward {
+    /// Adds the ident of the stored original to `from`, and to the addresses
+    /// in `to` that are `from`, i.e. the list itself. With the ident in both,
+    /// "reply" and "reply all" go only to the ident, and not also to the list
+    /// as a new mail. Other addresses in `to` are not ours, an ident there
+    /// would make them undeliverable.
+    pub fn add_ident(mut self, ident: &str) -> Self {
+        let ident = Some(ident.to_string());
+        self.to = self
+            .to
+            .into_iter()
+            .map(|to| {
+                if to == self.from {
+                    to.set_ident(ident.clone())
+                } else {
+                    to
+                }
+            })
+            .collect();
+        self.from = self.from.set_ident(ident);
+        self
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -336,9 +360,11 @@ pub fn decide(
             list: list.id(),
             reply_to: vec![reply_target],
         };
+        // The sending address, not the public one: the ident is added to it
+        // in `to` as well, see `Forward::add_ident`.
         return forward(
             from_with(list.displayname(&name)),
-            vec![list.public_address()],
+            vec![list.address_from()],
             list.receivers(),
             vec![],
             Some(remember),
@@ -462,6 +488,25 @@ mod tests {
         let remembered = forward.remember.unwrap();
         assert_eq!(remembered.list, "id-vorstand");
         assert_eq!(addresses(&remembered.reply_to), ["max@example.org"]);
+    }
+
+    #[test]
+    fn ident_is_only_added_to_the_list_itself() {
+        let list = MockMailinglist::vorstand();
+        let incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        let mut forward = forward(decide(&list, &incoming, None));
+        forward.to.push(addr("someone@example.org"));
+        let forward = forward.add_ident("abc");
+        assert_eq!(
+            forward.from.address_with_ident(),
+            "vorstand+abc@qed-verein.de"
+        );
+        let to: Vec<_> = forward
+            .to
+            .iter()
+            .map(MailAddress::address_with_ident)
+            .collect();
+        assert_eq!(to, ["vorstand+abc@qed-verein.de", "someone@example.org"]);
     }
 
     #[test]

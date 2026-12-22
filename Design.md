@@ -116,8 +116,10 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### An welche Adresse Antworten gehen
 
-- **Code:** `src/logic/mod.rs:270` und `:299`
+- **Code:** `decide` und `Forward::add_ident` (`src/logic/mod.rs`), `handle_forward` (`src/handler/mod.rs`)
 - **Was/Wieso:** Beim Antworten hat `Reply-To` Vorrang vor `From`. Es kann mehrere Adressen enthalten und von jeder:m gesetzt werden, kann Antworten also an jemand anderen als den sichtbaren Absender:innen schicken. Bei Listen mit Antworten über Idents benutzen wir `Reply-To` nur, wenn es genau eine Adresse enthält, und zeigen diese dann im Displayname an (`a [at] x -> b [at] y`).
+
+  Bei weitergeleiteten Anfragen an solche Listen steht die Ident nicht nur im `From`, sondern auch im `To` (`vorstand+ident@…`), dort aber nur bei der Adresse der Liste selbst (`Forward::add_ident`). Andere Adressen gehören nicht uns, mit Ident wären sie unzustellbar. Mailprogramme schicken "Allen antworten" an `From` und `To`. Stünde im `To` die Liste ohne Ident, ginge die Antwort zusätzlich als neue Anfrage an die Liste, und alle anderen Mitglieder bekämen sie doppelt. So gehen "Antworten" und "Allen antworten" nur an die Ident. Wer intern diskutieren will, schreibt eine neue Mail an die Liste.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5322 (Abschnitte 3.6.2 und 3.6.3)
 
@@ -202,7 +204,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 ### Empfänger:innen sehen sich nicht gegenseitig
 
 - **Code:** `Forward::recipients`, `Sender::forward` (`src/sender/mod.rs:141`)
-- **Was/Wieso:** Empfänger:innen stehen nur im SMTP-Envelope, nie in einem Header. Genau darauf läuft `Bcc` hinaus. `To` zeigt die öffentliche Adresse der Liste. `send_text_mail` benutzt `bcc` von `lettre`, das ebenfalls nicht in die verschickte Mail geschrieben wird.
+- **Was/Wieso:** Empfänger:innen stehen nur im SMTP-Envelope, nie in einem Header. Genau darauf läuft `Bcc` hinaus. `To` zeigt die öffentliche Adresse der Liste, bei neuen Anfragen an Vorstand/Orgas die Adresse mit Ident (s.o.). Was in `To` steht, wird nicht zugestellt, zugestellt wird nur an die Envelope-Empfänger:innen. `send_text_mail` benutzt `bcc` von `lettre`, das ebenfalls nicht in die verschickte Mail geschrieben wird.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5322 (Abschnitt 3.6.3: `Bcc`)
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitte 2.3.1 und 3.3: Envelope vs. Header)

@@ -132,7 +132,9 @@ async fn handle_forward(
         Some(original) => Some(store.store(original).await?),
         None => None,
     };
-    forward.from = forward.from.set_ident(ident.clone());
+    if let Some(ident) = &ident {
+        forward = forward.add_ident(ident);
+    }
     let sent = sender.forward(list, &raw, &forward).await;
     // Nobody got the ident, and a retry stores the original again.
     if sent.is_err()
@@ -398,8 +400,10 @@ mod tests {
             .to_string();
         assert_eq!(ident.len(), 12, "{from_line}");
         assert!(request.data.ends_with("\r\nText\r\n"));
-        // receivers are only in the envelope, never in the headers
-        assert!(request.data.contains("To: vorstand@qed-verein.de\r\n"));
+        // receivers are only in the envelope, never in the headers. `To`
+        // has the ident as well, so "reply all" only goes to the ident.
+        let to = format!("To: vorstand+{ident}@qed-verein.de\r\n");
+        assert!(request.data.contains(&to), "{}", request.data);
         assert!(!request.data.contains("v1@") && !request.data.contains("v2@"));
 
         let recipient = format!("vorstand+{ident}@qed-verein.de");

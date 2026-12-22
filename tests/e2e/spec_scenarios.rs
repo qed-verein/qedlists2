@@ -93,9 +93,10 @@ async fn orgas_see_the_sender_and_reply_from_their_list() {
         reply_address.ends_with(&format!("@{LIST_DOMAIN}")),
         "{reply_address}"
     );
+    // With the ident, so "reply all" does not also write to the list.
     assert_eq!(
         mailboxes(&forwarded, Field::To),
-        [(None, format!("{t}@{LIST_DOMAIN}"))]
+        [(None, reply_address.clone())]
     );
     assert_eq!(mailboxes(&forwarded, Field::ReplyTo), []);
 
@@ -257,7 +258,7 @@ async fn vorstand_replies_from_the_function_address_to_reply_to() {
     );
     assert_eq!(
         mailboxes(&forwarded, Field::To),
-        [(None, format!("{t}@{DOMAIN}"))]
+        [(None, reply_address.clone())]
     );
     // The `List-*` headers name the function address, not the internal one.
     let function_address = format!("{t}@{DOMAIN}");
