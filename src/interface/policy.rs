@@ -39,6 +39,6 @@ impl Access {
 pub enum Unaccepted {
     /// Held until one of the moderators decides.
     Hold { moderators: Vec<MailAddress> },
-    /// Rejected, nobody is asked. Unmoderated lists use this.
+    /// Rejected, nobody is asked.
     Reject,
 }
