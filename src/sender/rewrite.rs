@@ -13,10 +13,15 @@ pub enum RewriteError {
 }
 
 pub struct ListInfo {
+    /// The address the list is known by ([`crate::interface::Mailinglist::public_address`]).
     pub address: MailAddress,
     pub owner: MailAddress,
     /// See [`crate::logic::list_marker`].
     pub marker: String,
+    /// See [`crate::interface::Mailinglist::request_subject`].
+    pub help_subject: String,
+    pub subscribe_subject: String,
+    pub unsubscribe_subject: String,
 }
 
 /// Headers of the original that are replaced or have to go because we change the mail.
@@ -105,21 +110,16 @@ fn new_headers(list: &ListInfo, forward: &Forward) -> Result<Headers, RewriteErr
     };
     let list_address = list.address.address();
     let owner = list.owner.address();
-    let subject = |action: &str| {
-        format!(
-            "<mailto:{owner}?subject={action}+{}>",
-            mailto_encode(&list_address)
-        )
-    };
+    let to_owner = |subject: &str| format!("<mailto:{owner}?subject={}>", mailto_encode(subject));
     raw(
         "X-Original-From",
         to_mailbox(&forward.x_original_from)?.to_string(),
     )?;
     raw(LIST_MARKER_HEADER, list.marker.clone())?;
     raw("List-Owner", format!("<mailto:{owner}>"))?;
-    raw("List-Help", subject("Hilfe+zu"))?;
-    raw("List-Subscribe", subject("Eintragen+in"))?;
-    raw("List-Unsubscribe", subject("Austragen+aus"))?;
+    raw("List-Help", to_owner(&list.help_subject))?;
+    raw("List-Subscribe", to_owner(&list.subscribe_subject))?;
+    raw("List-Unsubscribe", to_owner(&list.unsubscribe_subject))?;
     raw(
         "List-Id",
         format!(
@@ -230,6 +230,9 @@ mod tests {
             address: addr(None, "wuerzburg27@lists.qed-verein.de"),
             owner: addr(None, "webmaster@qed-verein.de"),
             marker: "id-wuerzburg27.lists.qed-verein.de".into(),
+            help_subject: "Hilfe zu wuerzburg27@lists.qed-verein.de".into(),
+            subscribe_subject: "Eintragen in wuerzburg27@lists.qed-verein.de".into(),
+            unsubscribe_subject: "Austragen aus wuerzburg27@lists.qed-verein.de".into(),
         }
     }
 

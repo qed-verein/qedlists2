@@ -1,5 +1,7 @@
 use super::error::Error;
-use crate::interface::{Access, MailAddress, Mailinglist, Policy, SpamPolicy, Unaccepted};
+use crate::interface::{
+    Access, ListRequest, MailAddress, Mailinglist, Policy, SpamPolicy, Unaccepted,
+};
 use std::vec::Vec;
 
 pub const DEFAULT_DOMAIN: &str = "qed-verein.de";
@@ -189,6 +191,15 @@ impl Mailinglist for QEDMailinglist {
     fn reply_to_original(&self) -> bool {
         self.is_legacy()
     }
+
+    fn request_subject(&self, request: ListRequest) -> String {
+        let action = match request {
+            ListRequest::Help => "Hilfe zu",
+            ListRequest::Subscribe => "Eintragen in",
+            ListRequest::Unsubscribe => "Austragen aus",
+        };
+        format!("{action} {}", self.public_address().address())
+    }
 }
 
 #[cfg(test)]
@@ -300,6 +311,20 @@ mod tests {
         assert_eq!(
             public(Kind::Bulletin, "newsletter"),
             "newsletter@lists.qed-verein.de"
+        );
+    }
+
+    #[test]
+    fn request_subjects_name_the_public_address() {
+        let vorstand = list(Kind::Function, "vorstand");
+        assert_eq!(
+            vorstand.request_subject(ListRequest::Unsubscribe),
+            "Austragen aus vorstand@qed-verein.de"
+        );
+        let orgas = list(Kind::Organizers, "wuerzburg27-orgas");
+        assert_eq!(
+            orgas.request_subject(ListRequest::Help),
+            "Hilfe zu wuerzburg27-orgas@lists.qed-verein.de"
         );
     }
 

@@ -259,6 +259,19 @@ async fn vorstand_replies_from_the_function_address_to_reply_to() {
         mailboxes(&forwarded, Field::To),
         [(None, format!("{t}@{DOMAIN}"))]
     );
+    // The `List-*` headers name the function address, not the internal one.
+    let function_address = format!("{t}@{DOMAIN}");
+    assert_eq!(
+        header(&forwarded, "List-Post"),
+        Some(format!("<mailto:{function_address}>"))
+    );
+    assert_eq!(
+        header(&forwarded, "List-Help"),
+        Some(format!(
+            "<mailto:webmaster@{DOMAIN}?subject=Hilfe+zu+{}>",
+            function_address.replace('@', "%40")
+        ))
+    );
 
     let answer = format!("Answer {t}");
     let mut reply = Incoming::new(&v1, &t, &answer);

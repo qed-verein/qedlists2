@@ -1,6 +1,6 @@
 mod rewrite;
 
-use crate::interface::{MailAddress, Mailinglist};
+use crate::interface::{ListRequest, MailAddress, Mailinglist};
 use crate::logic::{Forward, list_marker};
 use crate::sender::rewrite::to_mailbox;
 use lettre::address::Address;
@@ -94,9 +94,12 @@ impl Sender {
         forward: &Forward,
     ) -> Result<Vec<MailAddress>, SendError> {
         let info = ListInfo {
-            address: list.address(),
+            address: list.public_address(),
             owner: self.owner.clone(),
             marker: list_marker(list),
+            help_subject: list.request_subject(ListRequest::Help),
+            subscribe_subject: list.request_subject(ListRequest::Subscribe),
+            unsubscribe_subject: list.request_subject(ListRequest::Unsubscribe),
         };
         let message = rewrite(raw, &info, forward)?;
 

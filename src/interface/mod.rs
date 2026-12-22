@@ -10,6 +10,14 @@ pub use policy::{Access, Policy, Unaccepted};
 pub use source::{ListSource, LoadedList, Lookup, UnsendableAddress};
 pub use spam::{AuthResult, CheckResults, SpamPolicy, SpamResult};
 
+/// What a `mailto:` link to the owner in the `List-*` headers (RFC 2369) asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListRequest {
+    Help,
+    Subscribe,
+    Unsubscribe,
+}
+
 /// Everything the forwarding logic needs to know about a mailinglist.
 pub trait Mailinglist {
     /// A persistent identifier for this list. The address may change over the lifetime
@@ -38,4 +46,8 @@ pub trait Mailinglist {
     fn address_from(&self) -> MailAddress;
     /// Whether the original sender is set as `Reply-To`.
     fn reply_to_original(&self) -> bool;
+    /// Subject of the mail to the owner that the `List-Help`,
+    /// `List-Subscribe` and `List-Unsubscribe` headers link to, e.g.
+    /// `Hilfe zu liste@example.org`.
+    fn request_subject(&self, request: ListRequest) -> String;
 }

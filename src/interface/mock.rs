@@ -1,4 +1,6 @@
-use crate::interface::{Access, MailAddress, Mailinglist, Policy, SpamPolicy, Unaccepted};
+use crate::interface::{
+    Access, ListRequest, MailAddress, Mailinglist, Policy, SpamPolicy, Unaccepted,
+};
 
 #[derive(Debug, Clone)]
 pub struct MockMailinglist {
@@ -144,5 +146,9 @@ impl Mailinglist for MockMailinglist {
 
     fn reply_to_original(&self) -> bool {
         self.reply_to_original
+    }
+
+    fn request_subject(&self, request: ListRequest) -> String {
+        format!("{request:?} {}", self.public_address().address())
     }
 }
