@@ -88,8 +88,8 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Local Parts haben höchstens 64 Zeichen
 
-- **Code:** `MAX_LOCAL_PART_LENGTH` (`src/logic/mod.rs:11`)
-- **Was/Wieso:** `liste+ident` muss noch hineinpassen, sonst ist die Antwortadresse nicht benutzbar. Wir haben Kontrolle über die Listen-Adressen und können daher sichergehen, dass diese kurz genug sind.
+- **Code:** `MAX_LOCAL_PART_LENGTH` und `check_list` (`src/logic/mod.rs`), `App::lookup` (`src/app.rs`)
+- **Was/Wieso:** `liste+ident` muss noch hineinpassen, sonst ist die Antwortadresse nicht benutzbar. Wir haben Kontrolle über die Listen-Adressen und können daher sichergehen, dass diese kurz genug sind. Bei Listen mit Antworten über Idents darf der Local Part der `From`-Adresse deshalb höchstens 51 Zeichen haben (64 - `+` - 12 Zeichen Ident). Eine zu lange Liste gilt beim Laden als ungültig und wird gemeldet (s.u.), statt jede Mail an sie einzeln abzulehnen.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitt 4.5.3.1.1)
 
@@ -296,7 +296,7 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 - **Was/Wieso:** Logs liest doch eh niemand, daher wollen wir über manche Probleme direkt informiert werden:
   - Mails, die in `failed` landen.
   - **Ungültige Adressen in der qeddb** werden schon beim Laden der Liste aussortiert und gemeldet, nicht erst beim Senden. Sonst käme mit jeder Mail der Liste eine Meldung. Gemeldet wird jede Adresse nur einmal, nicht einmal pro Liste. Welche Adressen schon gemeldet sind, steht in der sqlite-Datenbank (`state_db`). Geprüft wird mit derselben Prüfung, die `lettre` beim Senden macht.
-  - **Listen, die sich nicht laden lassen** (z.B. unbekannter Typ, ungültiger Titel), werden einmal pro Programmstart gemeldet. Ihre Mails bleiben in `new`, bis die Liste korrigiert ist. Fehlt eine Liste in der qeddb ganz, wird nichts gemeldet, weil der Ordner auch vor der Liste angelegt werden kann.
+  - **Listen, die sich nicht laden lassen** (z.B. unbekannter Typ, ungültiger Titel, zu lange Adresse für Idents), werden einmal pro Programmstart gemeldet. Ihre Mails bleiben in `new`, bis die Liste korrigiert ist. Fehlt eine Liste in der qeddb ganz, wird nichts gemeldet, weil der Ordner auch vor der Liste angelegt werden kann.
   - **Schleifen:** Unsere eigenen Mails (Moderations- und andere Benachrichtigungen) tragen `X-Qedlists-Control`. Scheitert so eine Mail bei uns, z.B. auf der Owner-Liste, wird darüber nicht benachrichtigt, sonst entstünde die nächste solche Mail. Außerdem tragen sie `Auto-Submitted: auto-generated`, damit Auto-Responder nicht antworten.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc3834 (`Auto-Submitted`)

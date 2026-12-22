@@ -1,5 +1,6 @@
 use crate::handler::{give_up, handle_mail};
 use crate::interface::{ListSource, Lookup, UnsendableAddress};
+use crate::logic::check_list;
 use crate::notify::{Notification, Notifier, notify_or_log};
 use crate::retry;
 use crate::scanner::{self, MailFolder};
@@ -91,7 +92,7 @@ impl<S: ListSource, N: Notifier> App<S, N> {
             return;
         }
         let first_try = self.pending.insert(name.to_string());
-        match self.source.lookup(name).await {
+        match self.lookup(name).await {
             Ok(Lookup::Found(_)) => {}
             Ok(Lookup::Missing) => {
                 if first_try {
@@ -131,6 +132,18 @@ impl<S: ListSource, N: Notifier> App<S, N> {
         self.scan(id).await;
     }
 
+    /// Looks up the list of a mailbox. A list that [`check_list`] refuses is
+    /// [`Lookup::Invalid`]: it would reject every mail.
+    async fn lookup(&self, name: &str) -> Result<Lookup<S::List>, S::Error> {
+        Ok(match self.source.lookup(name).await? {
+            Lookup::Found(loaded) => match check_list(&loaded.list) {
+                Ok(()) => Lookup::Found(loaded),
+                Err(reason) => Lookup::Invalid(reason),
+            },
+            other => other,
+        })
+    }
+
     async fn scan(&self, id: usize) {
         let mailbox = &self.mailboxes[id];
         let paths = match scanner::scan(&mailbox.new).await {
@@ -154,7 +167,7 @@ impl<S: ListSource, N: Notifier> App<S, N> {
         if paths.is_empty() {
             return;
         }
-        let loaded = match self.source.lookup(&mailbox.name).await {
+        let loaded = match self.lookup(&mailbox.name).await {
             Ok(Lookup::Found(loaded)) => loaded,
             Ok(Lookup::Missing) => {
                 error!("The list of mailbox {} is gone", mailbox.name);
@@ -370,5 +383,22 @@ From: max@example.org\n\nText\n",
         app.source.set("bad", found());
         app.rescan().await;
         assert!(app.known.contains_key("bad"));
+    }
+
+    #[tokio::test]
+    async fn lists_that_cannot_add_an_ident_are_invalid() {
+        let mut app = app("long").await;
+        let Ok(Lookup::Found(mut loaded)) = found() else {
+            unreachable!()
+        };
+        loaded.list.from_address =
+            MailAddress::new(&format!("{}@qed-verein.de", "x".repeat(60))).unwrap();
+        app.source.set("long", Ok(Lookup::Found(loaded)));
+        app.register("long").await;
+        assert!(app.known.is_empty());
+        assert!(matches!(
+            app.notifier.sent().as_slice(),
+            [Notification::InvalidList { mailbox, .. }] if mailbox == "long"
+        ));
     }
 }

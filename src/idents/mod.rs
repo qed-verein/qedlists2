@@ -1,12 +1,11 @@
 use crate::interface::MailAddress;
-use crate::logic::StoredOriginal;
+use crate::logic::{IDENT_LENGTH, StoredOriginal};
 use crate::state;
 use rand::distr::Distribution;
 use sqlx::SqlitePool;
 use std::path::Path;
 
 const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-pub const IDENT_LENGTH: usize = 12;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IdentStoreError {

@@ -1,4 +1,3 @@
-use crate::idents::IDENT_LENGTH;
 use crate::interface::{
     Access, AuthResult, CheckResults, MailAddress, Mailinglist, Policy, SpamResult, Unaccepted,
 };
@@ -8,6 +7,10 @@ mod rspamd;
 
 /// Header that marks mails we already forwarded for a list, to detect loops.
 pub const LIST_MARKER_HEADER: &str = "X-Qedlists-List";
+
+/// Length of the idents that are added to the address of a list, see
+/// [`Forward::remember`].
+pub const IDENT_LENGTH: usize = 12;
 
 /// Maximum length of the local part of an address (RFC 5321).
 const MAX_LOCAL_PART_LENGTH: usize = 64;
@@ -226,6 +229,20 @@ impl IncomingMail {
     }
 }
 
+/// Checks whether `list` can be handled at all, independent of a mail. A list
+/// that fails this should not be used: every mail would be rejected.
+pub fn check_list(list: &impl Mailinglist) -> Result<(), String> {
+    let local_part = list.address_from().local_part().len();
+    if list.policy().repliers.is_some() && local_part + 1 + IDENT_LENGTH > MAX_LOCAL_PART_LENGTH {
+        return Err(format!(
+            "The address {} is too long to add an ident: the local part may have at most {} characters",
+            list.address_from().address(),
+            MAX_LOCAL_PART_LENGTH - 1 - IDENT_LENGTH
+        ));
+    }
+    Ok(())
+}
+
 /// Decides what to do with a mail received for `list`. `original` is the
 /// stored original for the ident in `mail.recipient`, if there is one. This
 /// does no IO, the caller carries out the returned [`Action`].
@@ -293,7 +310,8 @@ pub fn decide(
     }
 
     if ident.is_none() {
-        if list.address_from().local_part().len() + 1 + IDENT_LENGTH > MAX_LOCAL_PART_LENGTH {
+        // Also checked by `check_list`, a list that fails it should not get here.
+        if check_list(list).is_err() {
             return Action::Reject(RejectReason::AddressTooLong);
         }
         // Replies go to a single Reply-To, otherwise to From.
@@ -901,6 +919,20 @@ Authentication-Results: mx; spf=pass; dmarc=fail\nX-Rspamd-Action: add header\n\
             decide(&list, &incoming, None),
             Action::Reject(RejectReason::AddressTooLong)
         );
+        assert!(check_list(&list).is_err());
+    }
+
+    #[test]
+    fn check_list_only_cares_about_the_length_if_there_are_replies() {
+        let mut list = MockMailinglist::vorstand();
+        assert_eq!(check_list(&list), Ok(()));
+        // 51 + "+" + 12 = 64 characters fit
+        list.from_address = MailAddress::new(&format!("{}@qed-verein.de", "x".repeat(51))).unwrap();
+        assert_eq!(check_list(&list), Ok(()));
+        list.from_address = MailAddress::new(&format!("{}@qed-verein.de", "x".repeat(52))).unwrap();
+        assert!(check_list(&list).is_err());
+        list.policy.repliers = None;
+        assert_eq!(check_list(&list), Ok(()));
     }
 
     const DOVECOT_MAIL: &[u8] = b"Return-Path: <root@postfix.test>\n\
