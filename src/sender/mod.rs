@@ -1,14 +1,16 @@
 mod rewrite;
+mod smtp;
 
 use crate::headers::CONTROL_HEADER;
 use crate::interface::{ListRequest, MailAddress, Mailinglist};
 use crate::logic::{Forward, list_marker};
 use crate::sender::rewrite::to_mailbox;
+use lettre::Message;
 use lettre::address::Address;
 use lettre::message::header::{ContentType, HeaderName, HeaderValue};
-use lettre::transport::smtp::Error as SmtpError;
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use lettre::transport::smtp::client::AsyncSmtpConnection;
 use rewrite::{ListInfo, RewriteError, rewrite, to_address};
+pub use smtp::{Connector, ConnectorError, SmtpError};
 use tracing::warn;
 
 #[derive(Debug, thiserror::Error)]
@@ -21,6 +23,8 @@ pub enum SendError {
     NoRecipients,
     #[error("SMTP error: {0}")]
     Smtp(#[from] SmtpError),
+    #[error("The SMTP server refused everyone: {0}")]
+    AllRefused(SmtpError),
 }
 
 impl SendError {
@@ -28,23 +32,36 @@ impl SendError {
     pub fn is_permanent(&self) -> bool {
         match self {
             SendError::Rewrite(_) | SendError::Envelope(_) | SendError::NoRecipients => true,
-            SendError::Smtp(e) => e.is_permanent(),
+            SendError::Smtp(e) | SendError::AllRefused(e) => e.is_permanent(),
         }
     }
 }
 
 /// The most recipients in one SMTP transaction. Relays limit this (postfix:
-/// `smtpd_recipient_limit`, 1000 by default) and refuse the rest with a
-/// temporary error that our mail library does not report, so larger lists are
-/// sent in batches, well below postfix's default.
+/// `smtpd_recipient_limit`, 1000 by default) and refuse the rest for now, so
+/// larger lists are sent in batches, well below postfix's default.
 pub const MAX_RECIPIENTS: usize = 500;
+
+/// What became of the recipients of a forward.
+#[derive(Debug, Default)]
+pub struct Delivery {
+    /// Got the mail.
+    pub sent: Vec<MailAddress>,
+    /// Refused by the SMTP server for now (`4xx`), worth another try.
+    pub deferred: Vec<(MailAddress, String)>,
+    /// Refused by the SMTP server for good (`5xx`).
+    pub refused: Vec<(MailAddress, String)>,
+    /// Addresses we cannot send to at all.
+    pub skipped: Vec<MailAddress>,
+}
 
 /// A forward that failed. Some batches may have been sent before.
 #[derive(Debug, thiserror::Error)]
 #[error("{error}")]
 pub struct ForwardError {
-    /// The recipients that already got the mail.
-    pub sent: Vec<MailAddress>,
+    /// What became of the recipients up to the error. Those of the failed
+    /// batch and later are in none of the lists.
+    pub delivery: Box<Delivery>,
     #[source]
     pub error: SendError,
 }
@@ -52,14 +69,14 @@ pub struct ForwardError {
 impl<E: Into<SendError>> From<E> for ForwardError {
     fn from(error: E) -> Self {
         ForwardError {
-            sent: vec![],
+            delivery: Box::default(),
             error: error.into(),
         }
     }
 }
 
 pub struct Sender {
-    transport: AsyncSmtpTransport<Tokio1Executor>,
+    connector: Connector,
     /// Who is responsible for the lists and gets their bounces and requests.
     owner: MailAddress,
     /// See [`MAX_RECIPIENTS`].
@@ -67,16 +84,17 @@ pub struct Sender {
 }
 
 impl Sender {
-    /// `smtp_url` as accepted by [`AsyncSmtpTransport::from_url`].
-    pub fn new(owner: MailAddress, smtp_url: &str) -> Result<Self, SmtpError> {
-        let transport = AsyncSmtpTransport::<Tokio1Executor>::from_url(smtp_url)?
-            .allow_partial_recipients(true)
-            .build();
-        Ok(Self {
-            transport,
+    pub fn new(owner: MailAddress, connector: Connector) -> Self {
+        Self {
+            connector,
             owner,
             max_recipients: MAX_RECIPIENTS,
-        })
+        }
+    }
+
+    /// `smtp_url` as accepted by [`Connector::from_url`].
+    pub fn from_url(owner: MailAddress, smtp_url: &str) -> Result<Self, ConnectorError> {
+        Ok(Self::new(owner, Connector::from_url(smtp_url)?))
     }
 
     /// Sends in batches of at most `max_recipients` instead of [`MAX_RECIPIENTS`].
@@ -101,6 +119,7 @@ impl Sender {
             return Err(SendError::NoRecipients);
         }
 
+        let addresses: Vec<Address> = recipients.iter().map(|m| m.email.clone()).collect();
         let mut message_builder = Message::builder()
             .sender(to_mailbox(&self.owner)?)
             .from(to_mailbox(&sender)?)
@@ -112,23 +131,33 @@ impl Sender {
             message_builder = message_builder.bcc(recipient);
         }
 
-        let message = message_builder.body(content.to_owned())?;
+        let message = message_builder.body(content.to_owned())?.formatted();
 
-        self.transport.send(message).await?;
-
-        Ok(())
+        let from = to_address(&self.owner)?;
+        let mut connection = self.connector.connect().await?;
+        let result = smtp::transaction(&mut connection, Some(&from), &addresses, &message).await;
+        quit(connection).await;
+        let answers = result?;
+        for (index, error) in answers.deferred.iter().chain(&answers.refused) {
+            warn!(
+                "{} did not get the notification: {error}",
+                addresses[*index]
+            );
+        }
+        match answers.accepted.is_empty() {
+            false => Ok(()),
+            true => Err(first_refusal(answers)),
+        }
     }
 
-    /// Sends in batches of at most [`MAX_RECIPIENTS`], see there. Stops at the
-    /// first batch that fails, the error says who already got the mail.
-    /// Returns the recipients that were skipped because we cannot send to
-    /// their address.
+    /// Sends in batches of at most [`MAX_RECIPIENTS`], see there, and reports
+    /// on each recipient. Stops at the first batch that fails as a whole.
     pub async fn forward(
         &self,
         list: &impl Mailinglist,
         raw: &[u8],
         forward: &Forward,
-    ) -> Result<Vec<MailAddress>, ForwardError> {
+    ) -> Result<Delivery, ForwardError> {
         let info = ListInfo {
             address: list.public_address(),
             owner: self.owner.clone(),
@@ -151,23 +180,82 @@ impl Sender {
         } else {
             Some(to_address(&self.owner)?)
         };
-        let mut sent = vec![];
-        for batch in recipients.chunks(self.max_recipients) {
-            let addresses = batch.iter().map(|(_, address)| address.clone()).collect();
-            let result = match lettre::address::Envelope::new(envelope_from.clone(), addresses) {
-                Ok(envelope) => self
-                    .transport
-                    .send_raw(&envelope, &message)
-                    .await
-                    .map_err(SendError::from),
-                Err(e) => Err(SendError::from(e)),
-            };
-            if let Err(error) = result {
-                return Err(ForwardError { sent, error });
+        let mut delivery = Delivery {
+            skipped,
+            ..Delivery::default()
+        };
+        let mut connection = match self.connector.connect().await {
+            Ok(connection) => connection,
+            Err(e) => {
+                return Err(ForwardError {
+                    delivery: Box::new(delivery),
+                    error: e.into(),
+                });
             }
-            sent.extend(batch.iter().map(|(recipient, _)| recipient.clone()));
+        };
+        let mut failure = None;
+        for batch in recipients.chunks(self.max_recipients) {
+            let addresses: Vec<Address> = batch.iter().map(|(_, a)| a.clone()).collect();
+            let answers = smtp::transaction(
+                &mut connection,
+                envelope_from.as_ref(),
+                &addresses,
+                &message,
+            )
+            .await;
+            let answers = match answers {
+                Ok(answers) => answers,
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            };
+            let recipient = |index: usize| batch[index].0.clone();
+            delivery
+                .sent
+                .extend(answers.accepted.iter().map(|&i| recipient(i)));
+            delivery.deferred.extend(
+                answers
+                    .deferred
+                    .into_iter()
+                    .map(|(i, e)| (recipient(i), e.to_string())),
+            );
+            delivery.refused.extend(
+                answers
+                    .refused
+                    .into_iter()
+                    .map(|(i, e)| (recipient(i), e.to_string())),
+            );
         }
-        Ok(skipped)
+        quit(connection).await;
+        match failure {
+            Some(error) => Err(ForwardError {
+                delivery: Box::new(delivery),
+                error: error.into(),
+            }),
+            None => Ok(delivery),
+        }
+    }
+}
+
+/// Says goodbye, but the mail is sent already, so a failure does not matter.
+async fn quit(mut connection: AsyncSmtpConnection) {
+    // A broken connection might never answer.
+    match tokio::time::timeout(std::time::Duration::from_secs(10), connection.quit()).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::debug!("Could not close the SMTP connection: {e}"),
+        Err(_) => tracing::debug!("No answer to QUIT"),
+    }
+}
+
+/// Why nobody got the mail. Without anyone deferred, the refusal is final.
+fn first_refusal(answers: smtp::Recipients) -> SendError {
+    let deferred = answers.deferred.into_iter().next();
+    let refused = answers.refused.into_iter().next();
+    match (deferred, refused) {
+        (Some((_, e)), _) => SendError::Smtp(e),
+        (None, Some((_, e))) => SendError::AllRefused(e),
+        (None, None) => SendError::NoRecipients,
     }
 }
 

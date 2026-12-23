@@ -9,6 +9,7 @@ impl NotificationTexts for QedNotificationTexts {
         let tail = match notification {
             Notification::InvalidAddress { .. } => "Ungültige Adresse in einer Mailingliste",
             Notification::SkippedRecipients { .. } => "Mail nicht an alle Empfänger:innen gesendet",
+            Notification::RefusedRecipients { .. } => "Mail nicht an alle Empfänger:innen gesendet",
             Notification::GaveUp { .. } => "Mail konnte nicht verarbeitet werden",
             Notification::InvalidList { .. } => "Mailingliste kann nicht geladen werden",
         };
@@ -29,6 +30,16 @@ impl NotificationTexts for QedNotificationTexts {
                 format!(
                     "Die Mail {mail:?} wurde nicht an die folgenden Empfänger:innen gesendet, weil ihre Adressen ungültig sind: {}",
                     recipients.join(", ")
+                )
+            }
+            Notification::RefusedRecipients { mail, recipients } => {
+                let recipients: Vec<String> = recipients
+                    .iter()
+                    .map(|(address, reply)| format!("- {address}: {reply}"))
+                    .collect();
+                format!(
+                    "Der Mailserver hat die Mail {mail:?} für die folgenden Empfänger:innen abgelehnt:\n\n{}",
+                    recipients.join("\n")
                 )
             }
             Notification::GaveUp { mail, reason } => format!(
@@ -61,6 +72,13 @@ mod tests {
                 mail: "new/1".into(),
                 recipients: vec![MailAddress::new("a@example.org").unwrap()],
             },
+            Notification::RefusedRecipients {
+                mail: "cur/1".into(),
+                recipients: vec![(
+                    MailAddress::new("a@example.org").unwrap(),
+                    "permanent error (550): no such user".into(),
+                )],
+            },
             Notification::GaveUp {
                 mail: "new/1".into(),
                 reason: "SMTP error".into(),
@@ -74,6 +92,7 @@ mod tests {
             match notification {
                 Notification::InvalidAddress { .. }
                 | Notification::SkippedRecipients { .. }
+                | Notification::RefusedRecipients { .. }
                 | Notification::GaveUp { .. }
                 | Notification::InvalidList { .. } => {}
             }

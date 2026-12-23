@@ -7,7 +7,7 @@ use russell_list::qeddb::QedListSource;
 use russell_list::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains};
 use russell_list::qeddb::notification::QedNotificationTexts;
 use russell_list::retry::RetryConfig;
-use russell_list::sender::Sender;
+use russell_list::sender::{Connector, Sender};
 use russell_list::state::State;
 use russell_list::watcher::MaildirWatcher;
 use serde::Deserialize;
@@ -53,6 +53,9 @@ struct Settings {
     /// Smtp server used for sending (default: smtp://localhost:25)
     #[arg(long)]
     smtp_url: Option<String>,
+    /// Unix socket of the smtp server used for sending, instead of `smtp_url`
+    #[arg(long)]
+    smtp_socket: Option<PathBuf>,
     /// Envelope sender and contact in the `List-*` headers (default: webmaster@<domain>)
     #[arg(long)]
     owner_address: Option<String>,
@@ -87,6 +90,7 @@ impl Settings {
             state_db: self.state_db.or(fallback.state_db),
             authserv_id: self.authserv_id.or(fallback.authserv_id),
             smtp_url: self.smtp_url.or(fallback.smtp_url),
+            smtp_socket: self.smtp_socket.or(fallback.smtp_socket),
             owner_address: self.owner_address.or(fallback.owner_address),
             domain: self.domain.or(fallback.domain),
             list_domain: self.list_domain.or(fallback.list_domain),
@@ -164,9 +168,14 @@ async fn main() -> Result<()> {
         None => format!("webmaster@{}", domains.domain),
     };
     let owner = MailAddress::new(&owner).wrap_err("Invalid owner_address")?;
-    let smtp_url = settings
-        .smtp_url
-        .unwrap_or_else(|| DEFAULT_SMTP_URL.to_string());
+    let connector = match (settings.smtp_socket, settings.smtp_url) {
+        (Some(_), Some(_)) => eyre::bail!("Only one of smtp_url and smtp_socket can be configured"),
+        (Some(socket), None) => Connector::Unix(socket),
+        (None, url) => {
+            let url = url.unwrap_or_else(|| DEFAULT_SMTP_URL.to_string());
+            Connector::from_url(&url).wrap_err("Invalid smtp_url")?
+        }
+    };
 
     let pool = sqlx::MySqlPool::connect(&database_url)
         .await
@@ -174,7 +183,7 @@ async fn main() -> Result<()> {
     let state = State::open(settings.state_db.unwrap_or("state.sqlite".into()), retry)
         .await
         .wrap_err("Could not open the state database")?;
-    let sender = Arc::new(Sender::new(owner, &smtp_url).wrap_err("Invalid smtp_url")?);
+    let sender = Arc::new(Sender::new(owner, connector));
     let notifier = MailNotifier::new(sender.clone(), QedNotificationTexts);
 
     let (event_sender, events) = channel(64);

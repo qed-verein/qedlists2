@@ -1420,6 +1420,7 @@ dependencies = [
  "inotify",
  "lettre",
  "mail-parser",
+ "percent-encoding",
  "rand",
  "serde",
  "sqlx",
@@ -1427,6 +1428,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

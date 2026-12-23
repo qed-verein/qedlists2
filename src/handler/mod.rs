@@ -38,6 +38,33 @@ pub enum HandleError {
     Progress(#[from] ProgressError),
     #[error(transparent)]
     Send(#[from] SendError),
+    #[error(
+        "The SMTP server refused some recipients for now: {}{}",
+        recipient_list(deferred),
+        refused_too(refused)
+    )]
+    Deferred {
+        deferred: Vec<(MailAddress, String)>,
+        /// Refused for good, tried again with the deferred ones anyway.
+        refused: Vec<(MailAddress, String)>,
+    },
+    #[error("The SMTP server refused all recipients: {}", recipient_list(.0))]
+    Refused(Vec<(MailAddress, String)>),
+}
+
+fn recipient_list(recipients: &[(MailAddress, String)]) -> String {
+    let recipients: Vec<String> = recipients
+        .iter()
+        .map(|(address, reply)| format!("{address} ({reply})"))
+        .collect();
+    recipients.join(", ")
+}
+
+fn refused_too(refused: &[(MailAddress, String)]) -> String {
+    match refused.is_empty() {
+        true => String::new(),
+        false => format!(". Refused for good: {}", recipient_list(refused)),
+    }
 }
 
 impl HandleError {
@@ -49,6 +76,8 @@ impl HandleError {
             HandleError::Store(e) => e.is_permanent(),
             HandleError::Progress(e) => e.is_permanent(),
             HandleError::Send(e) => e.is_permanent(),
+            HandleError::Deferred { .. } => false,
+            HandleError::Refused(_) => true,
         }
     }
 }
@@ -135,43 +164,67 @@ async fn handle_forward(
             .recipients
             .retain(|recipient| !progress.sent.contains(recipient));
     }
-    let skipped = match sender.forward(list, &raw, &forward).await {
-        Ok(skipped) => skipped,
+    let (delivery, error) = match sender.forward(list, &raw, &forward).await {
+        Ok(delivery) => (delivery, None),
         // Trying again does not help, and there is nobody to miss it.
         Err(ForwardError {
             error: SendError::NoRecipients,
-            ..
+            delivery,
         }) => {
-            match &progress {
-                Some(_) => info!("Everyone got {path:?} on earlier tries"),
-                None => {
-                    warn!("Nobody to forward {path:?} to");
-                    remove_unused_ident(state, ident.as_deref()).await;
-                }
-            }
-            vec![]
-        }
-        Err(ForwardError { sent, error }) => {
-            if sent.is_empty() && progress.is_none() {
+            if progress.is_some() {
+                info!("Everyone got {path:?} on earlier tries");
+            } else {
+                warn!("Nobody to forward {path:?} to");
                 remove_unused_ident(state, ident.as_deref()).await;
-            } else if let Err(e) = state.progress.record(path, ident.as_deref(), &sent).await {
+            }
+            (*delivery, None)
+        }
+        Err(ForwardError { delivery, error }) => (*delivery, Some(HandleError::from(error))),
+    };
+    let error = match error {
+        Some(error) => Some(error),
+        None if !delivery.deferred.is_empty() => Some(HandleError::Deferred {
+            deferred: delivery.deferred,
+            refused: delivery.refused.clone(),
+        }),
+        // Not worth a notification, everyone refused is more likely our fault.
+        None if !delivery.refused.is_empty() && delivery.sent.is_empty() && progress.is_none() => {
+            Some(HandleError::Refused(delivery.refused.clone()))
+        }
+        None => None,
+    };
+    if let Some(error) = error {
+        if !delivery.sent.is_empty() {
+            let recorded = state
+                .progress
+                .record(path, ident.as_deref(), &delivery.sent);
+            if let Err(e) = recorded.await {
                 error!(
                     "Could not record who already got {path:?}, a retry sends it to them again: {e}"
                 );
             }
-            return Err(error.into());
+        } else if progress.is_none() {
+            remove_unused_ident(state, ident.as_deref()).await;
         }
-    };
+        return Err(error);
+    }
     if progress.is_some()
         && let Err(e) = state.progress.forget(path).await
     {
         error!("Could not forget the progress of {path:?}: {e}");
     }
     let target = scanner::move_to(path, MailFolder::Cur).await?;
-    if !skipped.is_empty() {
+    if !delivery.skipped.is_empty() {
         let notification = Notification::SkippedRecipients {
+            mail: target.clone(),
+            recipients: delivery.skipped,
+        };
+        notify_or_log(notifier, notification).await;
+    }
+    if !delivery.refused.is_empty() {
+        let notification = Notification::RefusedRecipients {
             mail: target,
-            recipients: skipped,
+            recipients: delivery.refused,
         };
         notify_or_log(notifier, notification).await;
     }
@@ -268,6 +321,7 @@ mod tests {
     use crate::interface::mock::MockMailinglist;
     use crate::notify::RecordingNotifier;
     use crate::retry::RetryConfig;
+    use crate::sender::Connector;
     use mail_parser::MessageParser;
     use std::path::PathBuf;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -297,64 +351,85 @@ mod tests {
         tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                let sent_tx = sent_tx.clone();
-                tokio::spawn(async move {
-                    let (reader, mut writer) = stream.into_split();
-                    let mut reader = BufReader::new(reader);
-                    writer.write_all(b"220 fake\r\n").await.unwrap();
-                    let (mut from, mut to) = (String::new(), vec![]);
-                    let mut line = String::new();
-                    loop {
-                        line.clear();
-                        if reader.read_line(&mut line).await.unwrap() == 0 {
-                            return;
-                        }
-                        let upper = line.to_ascii_uppercase();
-                        let address = || line.split(['<', '>']).nth(1).unwrap().to_string();
-                        let reply = if upper.starts_with("EHLO") {
-                            "250 fake\r\n"
-                        } else if upper.starts_with("MAIL FROM") {
-                            from = address();
-                            "250 ok\r\n"
-                        } else if upper.starts_with("RCPT TO") {
-                            // refuses recipients like a relay without that user
-                            if address().starts_with("unknown") {
-                                "550 no such user\r\n"
-                            } else if address().starts_with("busy") {
-                                "450 try again later\r\n"
-                            } else {
-                                to.push(address());
-                                "250 ok\r\n"
-                            }
-                        } else if upper.starts_with("DATA") {
-                            writer.write_all(b"354 go\r\n").await.unwrap();
-                            let mut data = String::new();
-                            loop {
-                                line.clear();
-                                reader.read_line(&mut line).await.unwrap();
-                                if line == ".\r\n" {
-                                    break;
-                                }
-                                data.push_str(&line);
-                            }
-                            let _ = sent_tx.send(Sent {
-                                from: from.clone(),
-                                to: std::mem::take(&mut to),
-                                data,
-                            });
-                            "250 queued\r\n"
-                        } else if upper.starts_with("QUIT") {
-                            writer.write_all(b"221 bye\r\n").await.unwrap();
-                            return;
-                        } else {
-                            "250 ok\r\n"
-                        };
-                        writer.write_all(reply.as_bytes()).await.unwrap();
-                    }
-                });
+                tokio::spawn(serve_smtp(stream, sent_tx.clone()));
             }
         });
         (port, sent_rx)
+    }
+
+    /// [`fake_smtp`] on a Unix socket.
+    fn fake_smtp_socket(path: &Path) -> UnboundedReceiver<Sent> {
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        let (sent_tx, sent_rx) = unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(serve_smtp(stream, sent_tx.clone()));
+            }
+        });
+        sent_rx
+    }
+
+    async fn serve_smtp(
+        stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite,
+        sent_tx: tokio::sync::mpsc::UnboundedSender<Sent>,
+    ) {
+        let (reader, mut writer) = tokio::io::split(stream);
+        let mut reader = BufReader::new(reader);
+        writer.write_all(b"220 fake\r\n").await.unwrap();
+        let (mut from, mut to) = (String::new(), vec![]);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).await.unwrap() == 0 {
+                return;
+            }
+            let upper = line.to_ascii_uppercase();
+            let address = || line.split(['<', '>']).nth(1).unwrap().to_string();
+            let reply = if upper.starts_with("EHLO") {
+                "250 fake\r\n"
+            } else if upper.starts_with("MAIL FROM") {
+                from = address();
+                to.clear();
+                "250 ok\r\n"
+            } else if upper.starts_with("RCPT TO") {
+                // refuses recipients like a relay without that user
+                if address().starts_with("unknown") {
+                    "550 no such user\r\n"
+                } else if address().starts_with("busy") {
+                    "450 try again later\r\n"
+                } else {
+                    to.push(address());
+                    "250 ok\r\n"
+                }
+            } else if upper.starts_with("DATA") {
+                writer.write_all(b"354 go\r\n").await.unwrap();
+                let mut data = String::new();
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).await.unwrap();
+                    if line == ".\r\n" {
+                        break;
+                    }
+                    data.push_str(&line);
+                }
+                let _ = sent_tx.send(Sent {
+                    from: from.clone(),
+                    to: std::mem::take(&mut to),
+                    data,
+                });
+                "250 queued\r\n"
+            } else if upper.starts_with("RSET") {
+                to.clear();
+                "250 ok\r\n"
+            } else if upper.starts_with("QUIT") {
+                writer.write_all(b"221 bye\r\n").await.unwrap();
+                return;
+            } else {
+                "250 ok\r\n"
+            };
+            writer.write_all(reply.as_bytes()).await.unwrap();
+        }
     }
 
     struct Setup {
@@ -377,7 +452,7 @@ mod tests {
             .unwrap();
         let (port, sent) = fake_smtp().await;
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
-        let sender = Sender::new(owner, &format!("smtp://127.0.0.1:{port}")).unwrap();
+        let sender = Sender::from_url(owner, &format!("smtp://127.0.0.1:{port}")).unwrap();
         Setup {
             mailbox,
             state,
@@ -593,10 +668,19 @@ mod tests {
         assert_eq!(sent.to, ["t1@qed-verein.de", "t2@qed-verein.de"]);
         assert_eq!(
             s.notifier.sent(),
-            [Notification::SkippedRecipients {
-                mail: s.mailbox.join(MailFolder::Cur).join("1:2,"),
-                recipients: vec![MailAddress::new("not..valid@qed-verein.de").unwrap()],
-            }]
+            [
+                Notification::SkippedRecipients {
+                    mail: s.mailbox.join(MailFolder::Cur).join("1:2,"),
+                    recipients: vec![MailAddress::new("not..valid@qed-verein.de").unwrap()],
+                },
+                Notification::RefusedRecipients {
+                    mail: s.mailbox.join(MailFolder::Cur).join("1:2,"),
+                    recipients: vec![(
+                        MailAddress::new("unknown@qed-verein.de").unwrap(),
+                        "permanent error (550): no such user".into()
+                    )],
+                }
+            ]
         );
     }
 
@@ -730,7 +814,7 @@ From: someone@example.org\n{CONTROL_HEADER}: yes\n\nText\n"
         let s = setup("smtp-down").await;
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
         // nothing listens on port 1
-        let sender = Sender::new(owner, "smtp://127.0.0.1:1").unwrap();
+        let sender = Sender::from_url(owner, "smtp://127.0.0.1:1").unwrap();
         let list = MockMailinglist::vorstand();
         let path = deliver(
             &s.mailbox,
@@ -773,7 +857,7 @@ From: someone@example.org\n{CONTROL_HEADER}: yes\n\nText\n"
     async fn large_lists_are_sent_in_batches() {
         let mut s = setup("batches").await;
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
-        let sender = Sender::new(owner, &format!("smtp://127.0.0.1:{}", s.port))
+        let sender = Sender::from_url(owner, &format!("smtp://127.0.0.1:{}", s.port))
             .unwrap()
             .with_max_recipients(2);
         let list = list_with_receivers(&["t1@example.org", "t2@example.org", "t3@example.org"]);
@@ -791,9 +875,9 @@ From: someone@example.org\n{CONTROL_HEADER}: yes\n\nText\n"
 
     #[tokio::test]
     async fn a_retry_sends_only_to_those_still_missing_with_the_same_ident() {
-        let mut s = setup("partial").await;
+        let mut s = setup("retry-partial").await;
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
-        let sender = Sender::new(owner, &format!("smtp://127.0.0.1:{}", s.port))
+        let sender = Sender::from_url(owner, &format!("smtp://127.0.0.1:{}", s.port))
             .unwrap()
             .with_max_recipients(1);
         let mut list = MockMailinglist::vorstand();
@@ -836,5 +920,66 @@ From: someone@example.org\n{CONTROL_HEADER}: yes\n\nText\n"
         assert_eq!(ident_of(&second), ident_of(&first));
         assert_eq!(s.state.idents.count().await, 1);
         assert_eq!(s.state.progress.get(&path).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn recipients_deferred_by_the_server_are_tried_again() {
+        let mut s = setup("deferred").await;
+        let mut list = list_with_receivers(&[
+            "t1@qed-verein.de",
+            "busy@qed-verein.de",
+            "unknown@qed-verein.de",
+            "t3@qed-verein.de",
+        ]);
+        let path = deliver_to_austausch(&s.mailbox, "1");
+
+        let error = handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HandleError::Deferred { .. }), "{error}");
+        assert!(!error.is_permanent());
+        assert!(path.exists());
+        assert_eq!(
+            s.sent.recv().await.unwrap().to,
+            ["t1@qed-verein.de", "t3@qed-verein.de"]
+        );
+        // Reported once the mail is done, not on every try.
+        assert_eq!(s.notifier.sent(), []);
+
+        // The server takes it now.
+        list.receivers[1] = MailAddress::new("t2@qed-verein.de").unwrap();
+        let outcome = handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
+            .await
+            .unwrap();
+        assert_eq!(outcome, Outcome::Forwarded);
+        assert_eq!(s.sent.recv().await.unwrap().to, ["t2@qed-verein.de"]);
+        assert_eq!(
+            s.notifier.sent(),
+            [Notification::RefusedRecipients {
+                mail: s.mailbox.join(MailFolder::Cur).join("1:2,"),
+                recipients: vec![(
+                    MailAddress::new("unknown@qed-verein.de").unwrap(),
+                    "permanent error (550): no such user".into()
+                )],
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn mails_can_be_sent_over_a_unix_socket() {
+        let s = setup("unix-socket").await;
+        let socket = s.mailbox.join("smtp.sock");
+        let mut sent = fake_smtp_socket(&socket);
+        let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
+        let sender = Sender::new(owner, Connector::Unix(socket));
+        let list = list_with_receivers(&["t1@qed-verein.de", "t2@qed-verein.de"]);
+        let path = deliver_to_austausch(&s.mailbox, "1");
+        let outcome = handle_mail(&list, &s.state, &sender, &s.notifier, None, &path)
+            .await
+            .unwrap();
+        assert_eq!(outcome, Outcome::Forwarded);
+        let mail = sent.recv().await.unwrap();
+        assert_eq!(mail.to, ["t1@qed-verein.de", "t2@qed-verein.de"]);
+        assert_eq!(mail.from, "webmaster@qed-verein.de");
     }
 }

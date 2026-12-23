@@ -363,7 +363,7 @@ mod tests {
         let (_, folders) = MaildirWatcher::new(maildir.clone(), events).unwrap();
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
         // nothing listens on port 1, these tests must not send anything
-        let sender = Arc::new(Sender::new(owner, "smtp://127.0.0.1:1").unwrap());
+        let sender = Arc::new(Sender::from_url(owner, "smtp://127.0.0.1:1").unwrap());
         let state = State::open(dir.join("state.sqlite"), retry).await.unwrap();
         App::new(
             FakeSource::default(),

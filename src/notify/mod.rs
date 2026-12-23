@@ -24,6 +24,13 @@ pub enum Notification {
         mail: PathBuf,
         recipients: Vec<MailAddress>,
     },
+    /// The SMTP server refused some recipients for good, everyone else got
+    /// the mail.
+    RefusedRecipients {
+        mail: PathBuf,
+        /// With the reply of the server.
+        recipients: Vec<(MailAddress, String)>,
+    },
     /// A mail moved to `failed`.
     GaveUp { mail: PathBuf, reason: String },
     /// A list exists, but cannot be handled until someone fixes it.
