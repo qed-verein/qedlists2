@@ -6,7 +6,7 @@ use crate::retry;
 use crate::scanner::{self, MailFolder};
 use crate::sender::Sender;
 use crate::state::State;
-use crate::watcher::{MailFolders, WatchEvent};
+use crate::watcher::{self, MailFolders, WatchEvent};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +15,8 @@ use tokio::sync::mpsc::Receiver;
 use tracing::{error, info, warn};
 
 /// How often all mailboxes are scanned, even without being notified. This
-/// also retries mails that could not be sent.
+/// also retries mails that could not be sent and finds mailboxes whose
+/// creation the watcher missed.
 pub const RESCAN_INTERVAL: Duration = Duration::from_secs(60);
 
 struct ListMailbox {
@@ -88,7 +89,12 @@ impl<S: ListSource, N: Notifier> App<S, N> {
     }
 
     async fn rescan(&mut self) {
-        for name in self.pending.clone() {
+        let mut names = self.pending.clone();
+        match watcher::list_mailboxes(&self.maildir).await {
+            Ok(found) => names.extend(found),
+            Err(e) => error!("Could not list the mailboxes in {:?}: {e}", self.maildir),
+        }
+        for name in names {
             self.register(&name).await;
         }
         for id in 0..self.mailboxes.len() {
@@ -406,6 +412,20 @@ From: max@example.org\n\nText\n",
         assert_eq!(app.known.get("later"), Some(&0));
         assert!(!path.exists());
         assert!(app.notifier.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rescan_finds_mailboxes_the_watcher_missed() {
+        let mut app = app("missed").await;
+        app.source.set("missed", found());
+        // No `MailboxFound`, as if inotify had lost the event.
+        let path = deliver(&app, "missed");
+        std::fs::create_dir_all(app.maildir.join("without-new")).unwrap();
+        std::fs::create_dir_all(app.maildir.join(".hidden").join(MailFolder::New)).unwrap();
+        app.rescan().await;
+        assert_eq!(app.known.get("missed"), Some(&0));
+        assert!(!path.exists());
+        assert!(!app.pending.contains("without-new") && !app.pending.contains(".hidden"));
     }
 
     #[tokio::test]

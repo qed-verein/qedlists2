@@ -148,6 +148,25 @@ impl MaildirWatcher {
     }
 }
 
+/// The mailboxes in `root` that have a `new` folder. Inotify can lose
+/// events (e.g. when its queue overflows), so this finds mailboxes the
+/// watcher never reported.
+pub async fn list_mailboxes(root: &Path) -> std::io::Result<Vec<String>> {
+    let mut entries = tokio::fs::read_dir(root).await?;
+    let mut names = vec![];
+    while let Some(entry) = entries.next_entry().await? {
+        let is_dir = entry.file_type().await.is_ok_and(|kind| kind.is_dir());
+        if let Some(name) = mailbox_name(&entry.file_name(), is_dir)
+            && tokio::fs::metadata(entry.path().join(MailFolder::New))
+                .await
+                .is_ok_and(|metadata| metadata.is_dir())
+        {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
 /// The name of a mailbox directory, or `None` for anything else (e.g. hidden entries).
 fn mailbox_name(file_name: &std::ffi::OsStr, is_dir: bool) -> Option<String> {
     let name = file_name.to_str()?;
