@@ -188,7 +188,18 @@ pub fn decide(
     let access = match (ident, &policy.repliers) {
         (None, _) => check_access(&policy.senders, mail, NotAccepted::UnknownSender),
         (Some(_), None) => return Action::Reject(RejectReason::IdentOnListWithoutReplies),
-        (Some(_), Some(repliers)) => check_access(repliers, mail, NotAccepted::UnknownReplier),
+        (Some(_), Some(repliers)) => {
+            // Before the replier, so mails to made-up idents are rejected
+            // instead of bothering the moderators.
+            match original {
+                None => return Action::Reject(RejectReason::UnknownIdent),
+                Some(original) if !original.list.eq_ignore_ascii_case(&list.id()) => {
+                    return Action::Reject(RejectReason::IdentOfOtherList);
+                }
+                Some(_) => {}
+            }
+            check_access(repliers, mail, NotAccepted::UnknownReplier)
+        }
     };
     if let Err(reason) = access {
         return unaccepted(&policy, reason);
@@ -250,28 +261,26 @@ pub fn decide(
         );
     }
 
-    match original {
-        None => Action::Reject(RejectReason::UnknownIdent),
-        Some(original) if !original.list.eq_ignore_ascii_case(&list.id()) => {
-            Action::Reject(RejectReason::IdentOfOtherList)
-        }
-        Some(original) => forward(
-            from_with(list.reply_displayname()),
-            original.reply_to.clone(),
-            original
-                .reply_to
-                .iter()
-                .cloned()
-                .chain(
-                    list.receivers()
-                        .into_iter()
-                        .filter(|receiver| *receiver != mail.from),
-                )
-                .collect(),
-            vec![],
-            None,
-        ),
-    }
+    // Checked to belong to this list before the replier.
+    let Some(original) = original else {
+        return Action::Reject(RejectReason::UnknownIdent);
+    };
+    forward(
+        from_with(list.reply_displayname()),
+        original.reply_to.clone(),
+        original
+            .reply_to
+            .iter()
+            .cloned()
+            .chain(
+                list.receivers()
+                    .into_iter()
+                    .filter(|receiver| *receiver != mail.from),
+            )
+            .collect(),
+        vec![],
+        None,
+    )
 }
 
 /// Whether `access` admits the mail. [`Access::Only`] checks the `From`
@@ -610,6 +619,25 @@ mod tests {
     fn reply_with_unknown_or_foreign_ident_is_rejected() {
         let list = MockMailinglist::vorstand();
         let incoming = mail("v1@qed-verein.de", "vorstand+abc@qed-verein.de");
+        assert_eq!(
+            decide(&list, &incoming, None),
+            Action::Reject(RejectReason::UnknownIdent)
+        );
+        let foreign = StoredOriginal {
+            list: "orga@lists.qed-verein.de".into(),
+            reply_to: vec![addr("max@example.org")],
+        };
+        assert_eq!(
+            decide(&list, &incoming, Some(&foreign)),
+            Action::Reject(RejectReason::IdentOfOtherList)
+        );
+    }
+
+    #[test]
+    fn unknown_ident_from_a_stranger_is_rejected_not_held() {
+        // e.g. spam to a made-up ident
+        let list = MockMailinglist::vorstand();
+        let incoming = mail("spammer@example.org", "vorstand+abcdefghijkl@qed-verein.de");
         assert_eq!(
             decide(&list, &incoming, None),
             Action::Reject(RejectReason::UnknownIdent)

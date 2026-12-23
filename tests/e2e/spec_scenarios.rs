@@ -809,7 +809,6 @@ async fn unknown_ident_is_rejected_and_reported() {
     .await;
     let mut qedlists = Qedlists::start(&t, &[&t]);
 
-    // From a receiver, so it is not held as a reply by someone else first.
     let subject = format!("Unknown ident {t}");
     let mut mail = Incoming::new(&orga, &t, &subject);
     mail.delivered_to = format!("{t}+abcdefghijkl@{LIST_DOMAIN}");
