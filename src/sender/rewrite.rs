@@ -1,4 +1,4 @@
-use crate::headers::LIST_MARKER_HEADER;
+use crate::headers::{CONTROL_HEADER, LIST_MARKER_HEADER};
 use crate::interface::MailAddress;
 use crate::logic::Forward;
 use lettre::address::Address;
@@ -44,6 +44,7 @@ fn is_dropped(name: &str) -> bool {
             | "precedence"
             | "x-auto-response-suppress"
     ) || name.starts_with("list-")
+        || name.eq_ignore_ascii_case(CONTROL_HEADER)
         || is_check_result(name)
 }
 
@@ -111,6 +112,10 @@ fn new_headers(list: &ListInfo, forward: &Forward) -> Result<Headers, RewriteErr
         Ok(())
     };
     raw(LIST_MARKER_HEADER, list.marker.clone())?;
+    // Anyone can set it, so it is only passed on for our own mails.
+    if forward.control {
+        raw(CONTROL_HEADER, "yes".into())?;
+    }
     // Replies should look like personal mails, see `Forward::reply`.
     if !forward.reply {
         let list_address = list.address.address();
@@ -288,6 +293,7 @@ mod tests {
             remember: None,
             null_sender: false,
             reply: false,
+            control: false,
         }
     }
 

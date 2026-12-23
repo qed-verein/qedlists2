@@ -27,6 +27,8 @@ pub struct IncomingMail {
     /// Whether the mail was sent automatically (auto-reply, out of office,
     /// bulk mail, ...), see [`crate::incoming::is_automatic`].
     pub automatic: bool,
+    /// One of our own notifications, see [`crate::incoming::is_control_mail`].
+    pub control: bool,
 }
 
 /// The part of a mail we need to remember to be able to reply to it later.
@@ -58,6 +60,10 @@ pub struct Forward {
     /// list's address: no `List-*` headers, no `Precedence: list` and no
     /// `X-Auto-Response-Suppress`.
     pub reply: bool,
+    /// A forward of one of our own notifications. It stays marked as one
+    /// ([`crate::headers::CONTROL_HEADER`]), so that if it fails on another
+    /// of our lists, that does not cause the next notification.
+    pub control: bool,
 }
 
 impl Forward {
@@ -216,6 +222,7 @@ pub fn decide(
             remember,
             null_sender: mail.envelope_from.is_none(),
             reply: original.is_some(),
+            control: mail.control,
         })
     };
 
@@ -339,6 +346,7 @@ mod tests {
             },
             from,
             automatic: false,
+            control: false,
         }
     }
 

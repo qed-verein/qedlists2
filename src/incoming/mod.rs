@@ -69,8 +69,13 @@ pub fn is_automatic(message: &Message) -> bool {
 /// Extracts everything the logic needs from a mail as written by dovecot.
 /// The topmost `Return-Path` and `Delivered-To` are the ones dovecot added.
 /// `authserv_id` is the id our server writes into `Authentication-Results`.
-/// Without it, the topmost one is read, whoever wrote it.
-pub fn parse(raw: &[u8], authserv_id: Option<&str>) -> Result<IncomingMail, ProcessingError> {
+/// Without it, the topmost one is read, whoever wrote it. `owner` is the
+/// envelope sender of our own mails, see [`is_control_mail`].
+pub fn parse(
+    raw: &[u8],
+    authserv_id: Option<&str>,
+    owner: &MailAddress,
+) -> Result<IncomingMail, ProcessingError> {
     let message = MessageParser::new()
         .parse(raw)
         .ok_or(ProcessingError::Unparseable)?;
@@ -126,6 +131,7 @@ pub fn parse(raw: &[u8], authserv_id: Option<&str>) -> Result<IncomingMail, Proc
         processed_by,
         checks: rspamd::parse_check_results(&message, authserv_id),
         automatic: is_automatic(&message),
+        control: is_marked_by_owner(&message, owner),
     })
 }
 
@@ -135,20 +141,22 @@ pub fn parse(raw: &[u8], authserv_id: Option<&str>) -> Result<IncomingMail, Proc
 pub fn is_control_mail(raw: &[u8], owner: &MailAddress) -> bool {
     MessageParser::new()
         .parse_headers(raw)
-        .is_some_and(|message| {
-            let headers = message.headers();
-            let marked = headers
-                .all(HeaderName::from(CONTROL_HEADER))
-                .next()
-                .is_some();
-            let from_owner = headers
-                .all(HeaderName::ReturnPath)
-                .next()
-                .and_then(|header| envelope_text(header.raw_value()))
-                .and_then(|text| MailAddress::new(text).ok())
-                .is_some_and(|sender| sender == *owner);
-            marked && from_owner
-        })
+        .is_some_and(|message| is_marked_by_owner(&message, owner))
+}
+
+fn is_marked_by_owner(message: &Message, owner: &MailAddress) -> bool {
+    let headers = message.headers();
+    let marked = headers
+        .all(HeaderName::from(CONTROL_HEADER))
+        .next()
+        .is_some();
+    let from_owner = headers
+        .all(HeaderName::ReturnPath)
+        .next()
+        .and_then(|header| envelope_text(header.raw_value()))
+        .and_then(|text| MailAddress::new(text).ok())
+        .is_some_and(|sender| sender == *owner);
+    marked && from_owner
 }
 
 #[cfg(test)]
@@ -158,6 +166,10 @@ mod tests {
 
     fn addresses(list: &[MailAddress]) -> Vec<String> {
         list.iter().map(MailAddress::address).collect()
+    }
+
+    fn owner() -> MailAddress {
+        MailAddress::new("webmaster@qed-verein.de").unwrap()
     }
 
     #[test]
@@ -192,7 +204,7 @@ mod tests {
         let raw: &[u8] = b"Return-Path: <a@b.c>\nDelivered-To: l@b.c\nFrom: a@b.c\n\
 Authentication-Results: mx; spf=pass; dmarc=fail\nX-Rspamd-Action: add header\n\nx";
         assert_eq!(
-            parse(raw, None).unwrap().checks,
+            parse(raw, None, &owner()).unwrap().checks,
             CheckResults {
                 spf: AuthResult::Pass,
                 dmarc: AuthResult::Fail,
@@ -204,16 +216,24 @@ Authentication-Results: mx; spf=pass; dmarc=fail\nX-Rspamd-Action: add header\n\
 
     #[test]
     fn control_mails_need_the_header_and_the_owner_as_envelope_sender() {
-        let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
+        let owner = owner();
         let mail = |envelope_from: &str, marked: bool| {
             let header = if marked {
                 "X-Russell-Control: yes\n"
             } else {
                 ""
             };
-            format!("Return-Path: <{envelope_from}>\n{header}From: a@b.c\n\nx")
+            format!("Return-Path: <{envelope_from}>\nDelivered-To: l@b.c\n{header}From: a@b.c\n\nx")
         };
-        let control = |raw: String| is_control_mail(raw.as_bytes(), &owner);
+        // `parse` agrees, so forwards keep the header only for our own mails.
+        let control = |raw: String| {
+            let control = is_control_mail(raw.as_bytes(), &owner);
+            assert_eq!(
+                parse(raw.as_bytes(), None, &owner).unwrap().control,
+                control
+            );
+            control
+        };
         assert!(control(mail("WEBMASTER@qed-verein.de", true)));
         assert!(!control(mail("webmaster@qed-verein.de", false)));
         assert!(!control(mail("t1@qed-verein.de", true)));
@@ -222,7 +242,10 @@ Authentication-Results: mx; spf=pass; dmarc=fail\nX-Rspamd-Action: add header\n\
 
     #[test]
     fn unparseable_mails_are_reported() {
-        assert_eq!(parse(b"", None), Err(ProcessingError::Unparseable));
+        assert_eq!(
+            parse(b"", None, &owner()),
+            Err(ProcessingError::Unparseable)
+        );
     }
 
     const DOVECOT_MAIL: &[u8] = b"Return-Path: <root@postfix.test>\n\
@@ -238,7 +261,7 @@ Hi\n";
 
     #[test]
     fn parses_mails_written_by_dovecot() {
-        let mail = parse(DOVECOT_MAIL, None).unwrap();
+        let mail = parse(DOVECOT_MAIL, None, &owner()).unwrap();
         assert_eq!(mail.envelope_from.unwrap().address(), "root@postfix.test");
         assert_eq!(mail.recipient.address(), "foo@qed-verein.de");
         assert_eq!(mail.recipient.ident(), Some("bar"));
@@ -254,12 +277,12 @@ Hi\n";
     #[test]
     fn parses_the_empty_sender_of_bounces() {
         let raw = b"Return-Path: <>\nDelivered-To: l@b.c\nFrom: MAILER-DAEMON@b.c\n\nx";
-        assert_eq!(parse(raw, None).unwrap().envelope_from, None);
+        assert_eq!(parse(raw, None, &owner()).unwrap().envelope_from, None);
     }
 
     #[test]
     fn parse_reports_missing_headers() {
-        let parse = |raw: &[u8]| parse(raw, None);
+        let parse = |raw: &[u8]| parse(raw, None, &owner());
         assert_eq!(
             parse(b"Return-Path: <a@b.c>\nDelivered-To: l@b.c\n\nx"),
             Err(ProcessingError::MissingFrom)

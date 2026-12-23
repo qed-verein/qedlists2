@@ -188,7 +188,7 @@ async fn process_mail(
     path: &Path,
 ) -> Result<Outcome, HandleError> {
     let raw = tokio::fs::read(path).await?;
-    let incoming = match incoming::parse(&raw, authserv_id) {
+    let incoming = match incoming::parse(&raw, authserv_id, sender.owner()) {
         Ok(incoming) => incoming,
         Err(e) => {
             warn!("Rejecting {path:?}: {e}");
@@ -607,6 +607,43 @@ Authentication-Results: mx; dmarc=pass header.from=qed-verein.de\nFrom: t1@qed-v
             Outcome::Failed
         );
         assert_eq!(s.notifier.sent().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn forwards_keep_the_control_header_only_for_our_own_mails() {
+        let mut s = setup("control-forward").await;
+        let list = MockMailinglist::vorstand();
+        let write = |name: &str, envelope_from: &str| {
+            let path = s.mailbox.join(MailFolder::New).join(name);
+            std::fs::write(
+                &path,
+                format!(
+                    "Return-Path: <{envelope_from}>\nDelivered-To: vorstand@qed-verein.de\n\
+From: someone@example.org\n{CONTROL_HEADER}: yes\n\nText\n"
+                ),
+            )
+            .unwrap();
+            path
+        };
+        let marked = |data: &str| data.contains(&format!("{CONTROL_HEADER}: yes\r\n"));
+
+        // Otherwise it would count as ours once the forward, sent by the
+        // owner, failed on another of our lists.
+        let path = write("forged", "someone@example.org");
+        handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            .await
+            .unwrap();
+        let forwarded = s.sent.recv().await.unwrap();
+        assert!(!marked(&forwarded.data), "{}", forwarded.data);
+
+        // A failure of the forward must not cause the next notification.
+        let path = write("ours", "webmaster@qed-verein.de");
+        handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            .await
+            .unwrap();
+        let forwarded = s.sent.recv().await.unwrap();
+        assert!(marked(&forwarded.data), "{}", forwarded.data);
+        assert_eq!(forwarded.data.matches(CONTROL_HEADER).count(), 1);
     }
 
     #[tokio::test]
