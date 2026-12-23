@@ -29,7 +29,8 @@ pub trait Mailinglist {
     fn id(&self) -> String;
     /// The address mails to this list are sent to.
     fn address(&self) -> MailAddress;
-    /// The address people know the list by, shown as `To` of forwarded mails.
+    /// The address people know the list by, e.g. `vorstand@qed-verein.de`
+    /// instead of the internal address on the list domain.
     fn public_address(&self) -> MailAddress {
         self.address()
     }

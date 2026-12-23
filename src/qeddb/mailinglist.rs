@@ -71,10 +71,11 @@ pub struct QEDMailinglist {
     pub display_name: String,
 }
 
-/// Given a title returns pair of (own address, address to use as from)
-/// Mostly twice <title>@<list domain>
-/// For function: <title>@<list domain>, <title>@<domain>
-/// For participants: <veranstaltung>-teilis@<list domain>, <veranstaltung>-orgas@<list domain>
+/// The address of the list called `title` (`<title>@<list domain>`) and the
+/// address it sends from. That is the list itself, except for function lists
+/// (`<title>@<domain>`), `-teilis` lists (their orgas list
+/// `<event>-orgas@<list domain>`) and lists nobody should reply to
+/// (`no_reply_address`).
 pub fn list_addresses(
     kind: Kind,
     title: &str,

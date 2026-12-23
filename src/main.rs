@@ -62,7 +62,7 @@ struct Settings {
     /// Our lists domain (default: lists.<domain>)
     #[arg(long)]
     list_domain: Option<String>,
-    /// No reply address (default: no-reply@<domain>)
+    /// Sender of the lists nobody should reply to (default: no-reply@<domain>)
     #[arg(long)]
     no_reply_address: Option<String>,
     /// Seconds to wait before retrying a mail that failed with a temporary

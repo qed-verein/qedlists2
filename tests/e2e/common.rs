@@ -1,4 +1,4 @@
-//! Runs the qedlists2 binary against `test_setup/` (see its README).
+//! Runs the binary against `test_setup/` (see its README).
 //!
 //! Tests share postfix, dovecot and the qeddb, so everything a test creates
 //! carries its own [`token`]: lists are named after it and receivers get it as
@@ -360,7 +360,7 @@ impl Qedlists {
         mailbox: &Path,
         needle: &str,
     ) -> Result<String, WaitError> {
-        // The tested binary might be faster or slower than use with moving
+        // The tested binary might be faster or slower than us with moving
         // from new to cur, so we check both.
         self.wait_for(&[mailbox.join("new"), mailbox.join("cur")], needle)
             .await

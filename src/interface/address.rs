@@ -2,7 +2,7 @@ use std::fmt::{Display, Formatter};
 use std::hash::{Hash, Hasher};
 
 /// Longest display name (in characters) we show in an attribution.
-/// A long display name could be an attempt to hide the actual the
+/// A long display name could be an attempt to hide the actually
 /// relevant part (the mail address and reply-to) by pushing them
 /// so far to the right that it's cut off by the mail program.
 const MAX_NAME_CHARS: usize = 40;

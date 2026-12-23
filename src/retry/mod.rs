@@ -86,7 +86,7 @@ impl Retries {
         for (path, next_try) in rows {
             let path = PathBuf::from(std::ffi::OsString::from_vec(path));
             if !waiting.contains(&path) {
-                // So that manually handled cases don't pile up
+                // Sent or moved away by hand, so entries don't pile up.
                 self.forget(&path).await?;
             } else if next_try > now {
                 not_due.push(path);

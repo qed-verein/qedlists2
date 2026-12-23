@@ -24,7 +24,7 @@ pub enum SendError {
 }
 
 impl SendError {
-    /// Should we give up on this?
+    /// Whether trying again cannot help.
     pub fn is_permanent(&self) -> bool {
         match self {
             SendError::Rewrite(_) | SendError::Envelope(_) | SendError::NoRecipients => true,
@@ -35,7 +35,7 @@ impl SendError {
 
 pub struct Sender {
     transport: AsyncSmtpTransport<Tokio1Executor>,
-    /// Used as envelope sender and in the `List-*` headers.
+    /// Who is responsible for the lists and gets their bounces and requests.
     owner: MailAddress,
 }
 
