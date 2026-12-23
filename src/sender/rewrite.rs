@@ -349,7 +349,7 @@ Hallo\nWelt\n.\n";
         assert!(text.contains("List-Post: <mailto:wuerzburg27@lists.qed-verein.de>\r\n"));
         assert!(text.contains("Precedence: list\r\n"));
         assert!(text.contains("X-Auto-Response-Suppress: All\r\n"));
-        assert!(text.contains("X-Qedlists-List: id-wuerzburg27.lists.qed-verein.de\r\n"));
+        assert!(text.contains("X-Russell-List: id-wuerzburg27.lists.qed-verein.de\r\n"));
     }
 
     #[test]
@@ -360,7 +360,7 @@ Hallo\nWelt\n.\n";
         let text = String::from_utf8(out).unwrap();
         assert!(!text.to_ascii_lowercase().contains("\nlist-"), "{text:?}");
         assert!(!text.contains("Precedence"), "{text:?}");
-        assert!(text.contains("X-Qedlists-List: id-wuerzburg27.lists.qed-verein.de\r\n"));
+        assert!(text.contains("X-Russell-List: id-wuerzburg27.lists.qed-verein.de\r\n"));
         // Auto-replies to a reply, e.g. an out of office, are wanted.
         assert!(!text.contains("X-Auto-Response-Suppress"), "{text:?}");
         assert_eq!(text.matches("X-Original-From:").count(), 1);
@@ -428,7 +428,7 @@ X-Spamd-Bar: +++\n";
 
     #[test]
     fn keeps_the_markers_of_earlier_lists() {
-        let mail = [b"X-Qedlists-List: id-other.lists.qed-verein.de\n", MAIL].concat();
+        let mail = [b"X-Russell-List: id-other.lists.qed-verein.de\n", MAIL].concat();
         let out = rewrite(&mail, &list(), &forward()).unwrap();
         let message = MessageParser::new().parse(&out).unwrap();
         let markers: Vec<_> = message

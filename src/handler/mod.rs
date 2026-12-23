@@ -438,7 +438,7 @@ mod tests {
         assert!(s.mailbox.join(MailFolder::Hold).join("held").exists());
         let notice = s.sent.recv().await.unwrap();
         assert!(
-            notice.data.contains("X-Qedlists-Control: yes\r\n"),
+            notice.data.contains("X-Russell-Control: yes\r\n"),
             "{}",
             notice.data
         );

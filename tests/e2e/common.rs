@@ -283,7 +283,7 @@ impl Qedlists {
         std::fs::write(&config, "").unwrap();
         let smtp_url = smtp_url();
         let database_url = database_url();
-        let child = Command::new(env!("CARGO_BIN_EXE_qedlists2"))
+        let child = Command::new(env!("CARGO_BIN_EXE_russell-list"))
             // avoid picking up a stray config file
             .arg("--config")
             .arg(&config)

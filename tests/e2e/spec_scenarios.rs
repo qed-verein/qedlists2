@@ -663,7 +663,7 @@ async fn mail_that_already_passed_the_list_is_rejected() {
 
     let subject = format!("Loop {t}");
     let mut mail = Incoming::new("someone@example.org", &t, &subject);
-    mail.extra_headers = format!("X-Qedlists-List: {id}.{LIST_DOMAIN}\n");
+    mail.extra_headers = format!("X-Russell-List: {id}.{LIST_DOMAIN}\n");
     qedlists.deliver(&t, &mail);
     let rejected = qedlists.list_folder(&t, "rejected");
     qedlists.wait_for(&[rejected], &subject).await.unwrap();

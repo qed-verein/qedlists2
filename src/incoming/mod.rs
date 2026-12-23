@@ -207,7 +207,7 @@ Authentication-Results: mx; spf=pass; dmarc=fail\nX-Rspamd-Action: add header\n\
         let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
         let mail = |envelope_from: &str, marked: bool| {
             let header = if marked {
-                "X-Qedlists-Control: yes\n"
+                "X-Russell-Control: yes\n"
             } else {
                 ""
             };
@@ -231,7 +231,7 @@ Received: from postfix.test by x with LMTP\n\
 FROM: Me <me@localhost>\n\
 Reply-To: a@example.org, B <b@example.org>\n\
 TO: foo+bar@qed-verein.de\n\
-X-Qedlists-List: Foo@qed-verein.de\n\
+X-Russell-List: Foo@qed-verein.de\n\
 Delivered-To: other@example.org\n\
 \n\
 Hi\n";

@@ -1,15 +1,15 @@
 use clap::Parser;
 use eyre::{Result, WrapErr};
-use qedlists2::app::App;
-use qedlists2::interface::MailAddress;
-use qedlists2::notify::MailNotifier;
-use qedlists2::qeddb::QedListSource;
-use qedlists2::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains};
-use qedlists2::qeddb::notification::QedNotificationTexts;
-use qedlists2::retry::RetryConfig;
-use qedlists2::sender::Sender;
-use qedlists2::state::State;
-use qedlists2::watcher::MaildirWatcher;
+use russell_list::app::App;
+use russell_list::interface::MailAddress;
+use russell_list::notify::MailNotifier;
+use russell_list::qeddb::QedListSource;
+use russell_list::qeddb::mailinglist::{DEFAULT_DOMAIN, Domains};
+use russell_list::qeddb::notification::QedNotificationTexts;
+use russell_list::retry::RetryConfig;
+use russell_list::sender::Sender;
+use russell_list::state::State;
+use russell_list::watcher::MaildirWatcher;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -185,7 +185,7 @@ async fn main() -> Result<()> {
     let source = QedListSource {
         pool,
         domains,
-        sendable: qedlists2::sender::check_sendable,
+        sendable: russell_list::sender::check_sendable,
     };
     if settings.authserv_id.is_none() {
         tracing::warn!(

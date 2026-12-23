@@ -1,5 +1,5 @@
 {
-  description = "qedlists2 dev shell";
+  description = "russell-list dev shell";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

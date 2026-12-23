@@ -1,4 +1,4 @@
-# Example configuration for qedlists2.
+# Example configuration for russell-list.
 #
 # Copy to `config.toml` (the default path, changeable with `--config`).
 # Every option can also be given on the command line (e.g. `--maildir`),

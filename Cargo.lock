@@ -1350,26 +1350,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qedlists2"
-version = "0.1.0"
-dependencies = [
- "clap",
- "color-eyre",
- "config",
- "eyre",
- "inotify",
- "lettre",
- "mail-parser",
- "rand",
- "serde",
- "sqlx",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1427,6 +1407,26 @@ dependencies = [
  "serde_derive",
  "typeid",
  "unicode-ident",
+]
+
+[[package]]
+name = "russell-list"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "color-eyre",
+ "config",
+ "eyre",
+ "inotify",
+ "lettre",
+ "mail-parser",
+ "rand",
+ "serde",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
