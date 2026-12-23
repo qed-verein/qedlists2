@@ -33,10 +33,37 @@ impl SendError {
     }
 }
 
+/// The most recipients in one SMTP transaction. Relays limit this (postfix:
+/// `smtpd_recipient_limit`, 1000 by default) and refuse the rest with a
+/// temporary error that our mail library does not report, so larger lists are
+/// sent in batches, well below postfix's default.
+pub const MAX_RECIPIENTS: usize = 500;
+
+/// A forward that failed. Some batches may have been sent before.
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub struct ForwardError {
+    /// The recipients that already got the mail.
+    pub sent: Vec<MailAddress>,
+    #[source]
+    pub error: SendError,
+}
+
+impl<E: Into<SendError>> From<E> for ForwardError {
+    fn from(error: E) -> Self {
+        ForwardError {
+            sent: vec![],
+            error: error.into(),
+        }
+    }
+}
+
 pub struct Sender {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     /// Who is responsible for the lists and gets their bounces and requests.
     owner: MailAddress,
+    /// See [`MAX_RECIPIENTS`].
+    max_recipients: usize,
 }
 
 impl Sender {
@@ -45,7 +72,17 @@ impl Sender {
         let transport = AsyncSmtpTransport::<Tokio1Executor>::from_url(smtp_url)?
             .allow_partial_recipients(true)
             .build();
-        Ok(Self { transport, owner })
+        Ok(Self {
+            transport,
+            owner,
+            max_recipients: MAX_RECIPIENTS,
+        })
+    }
+
+    /// Sends in batches of at most `max_recipients` instead of [`MAX_RECIPIENTS`].
+    pub fn with_max_recipients(mut self, max_recipients: usize) -> Self {
+        self.max_recipients = max_recipients.max(1);
+        self
     }
 
     pub fn owner(&self) -> &MailAddress {
@@ -82,6 +119,8 @@ impl Sender {
         Ok(())
     }
 
+    /// Sends in batches of at most [`MAX_RECIPIENTS`], see there. Stops at the
+    /// first batch that fails, the error says who already got the mail.
     /// Returns the recipients that were skipped because we cannot send to
     /// their address.
     pub async fn forward(
@@ -89,7 +128,7 @@ impl Sender {
         list: &impl Mailinglist,
         raw: &[u8],
         forward: &Forward,
-    ) -> Result<Vec<MailAddress>, SendError> {
+    ) -> Result<Vec<MailAddress>, ForwardError> {
         let info = ListInfo {
             address: list.public_address(),
             owner: self.owner.clone(),
@@ -103,7 +142,7 @@ impl Sender {
         let (recipients, skipped) = valid_addresses(forward.recipients.iter());
 
         if recipients.is_empty() {
-            return Err(SendError::NoRecipients);
+            return Err(SendError::NoRecipients.into());
         }
         // Bounces are forwarded with the empty sender as well, so a bounce of the
         // forward does not loop back to the list.
@@ -112,8 +151,22 @@ impl Sender {
         } else {
             Some(to_address(&self.owner)?)
         };
-        let envelope = lettre::address::Envelope::new(envelope_from, recipients)?;
-        self.transport.send_raw(&envelope, &message).await?;
+        let mut sent = vec![];
+        for batch in recipients.chunks(self.max_recipients) {
+            let addresses = batch.iter().map(|(_, address)| address.clone()).collect();
+            let result = match lettre::address::Envelope::new(envelope_from.clone(), addresses) {
+                Ok(envelope) => self
+                    .transport
+                    .send_raw(&envelope, &message)
+                    .await
+                    .map_err(SendError::from),
+                Err(e) => Err(SendError::from(e)),
+            };
+            if let Err(error) = result {
+                return Err(ForwardError { sent, error });
+            }
+            sent.extend(batch.iter().map(|(recipient, _)| recipient.clone()));
+        }
         Ok(skipped)
     }
 }
@@ -143,12 +196,14 @@ pub fn check_sendable(address: &MailAddress) -> Result<(), String> {
 /// Returns the skipped invalid ones as well, so they can be reported.
 fn valid_addresses<'a>(
     addresses: impl Iterator<Item = &'a MailAddress>,
-) -> (Vec<Address>, Vec<MailAddress>) {
-    let mut result: Vec<Address> = vec![];
+) -> (Vec<(MailAddress, Address)>, Vec<MailAddress>) {
+    let mut result: Vec<(MailAddress, Address)> = vec![];
     let mut skipped = vec![];
     for address in addresses {
         match to_address(address) {
-            Ok(converted) if !contains_address(&result, &converted) => result.push(converted),
+            Ok(converted) if !result.iter().any(|(known, _)| known == address) => {
+                result.push((address.clone(), converted))
+            }
             Ok(_) => {}
             Err(e) => {
                 warn!("Skipping invalid recipient {address}: {e}");
@@ -192,7 +247,7 @@ mod tests {
             MailAddress::new("b@example.org").unwrap(),
         ];
         let (valid, skipped) = valid_addresses(addresses.iter());
-        let valid: Vec<String> = valid.iter().map(ToString::to_string).collect();
+        let valid: Vec<String> = valid.iter().map(|(_, a)| a.to_string()).collect();
         assert_eq!(valid, ["a@example.org", "b@example.org"]);
         assert_eq!(skipped, [addresses[1].clone()]);
         assert!(check_sendable(&addresses[0]).is_ok());

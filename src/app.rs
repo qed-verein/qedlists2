@@ -244,7 +244,7 @@ impl<S: ListSource, N: Notifier> App<S, N> {
         for path in paths {
             let handled = handle_mail(
                 &loaded.list,
-                &self.state.idents,
+                &self.state,
                 &self.sender,
                 &self.notifier,
                 self.authserv_id.as_deref(),

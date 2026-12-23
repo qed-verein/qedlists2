@@ -1,14 +1,15 @@
 //! Executes actions that were determined by the logic.
-use crate::idents::{IdentStore, IdentStoreError};
+use crate::idents::IdentStoreError;
 use crate::incoming;
 use crate::interface::{InvalidAddress, MailAddress, Mailinglist};
 use crate::logic::{Action, Forward, IncomingMail, NotAccepted, decide};
 use crate::notify::{Notification, Notifier, notify_or_log};
 use crate::scanner::{self, MailFolder};
-use crate::sender::{SendError, Sender};
+use crate::sender::{ForwardError, SendError, Sender};
+use crate::state::{Progress, ProgressError, State};
 use std::fmt::Display;
 use std::path::Path;
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
 /// Result of mail handling
 #[derive(Debug, PartialEq, Eq)]
@@ -33,6 +34,8 @@ pub enum HandleError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Store(#[from] IdentStoreError),
+    #[error("Progress of the forward: {0}")]
+    Progress(#[from] ProgressError),
     #[error(transparent)]
     Send(#[from] SendError),
 }
@@ -44,6 +47,7 @@ impl HandleError {
             HandleError::Address(_) => true,
             HandleError::Io(_) => false,
             HandleError::Store(e) => e.is_permanent(),
+            HandleError::Progress(e) => e.is_permanent(),
             HandleError::Send(e) => e.is_permanent(),
         }
     }
@@ -90,13 +94,13 @@ async fn is_control_mail(path: &Path, owner: &MailAddress) -> bool {
 /// see [`incoming::parse`].
 pub async fn handle_mail(
     list: &impl Mailinglist,
-    store: &IdentStore,
+    state: &State,
     sender: &Sender,
     notifier: &impl Notifier,
     authserv_id: Option<&str>,
     path: &Path,
 ) -> Result<Outcome, HandleError> {
-    match process_mail(list, store, sender, notifier, authserv_id, path).await {
+    match process_mail(list, state, sender, notifier, authserv_id, path).await {
         Err(e) if e.is_permanent() => Ok(give_up(path, &e, sender.owner(), notifier).await?),
         result => result,
     }
@@ -105,36 +109,64 @@ pub async fn handle_mail(
 async fn handle_forward(
     mut forward: Forward,
     list: &impl Mailinglist,
-    store: &IdentStore,
+    state: &State,
     sender: &Sender,
     notifier: &impl Notifier,
     path: &Path,
     raw: Vec<u8>,
 ) -> Result<Outcome, HandleError> {
-    let ident = match &forward.remember {
-        Some(original) => Some(store.store(original).await?),
-        None => None,
+    // An earlier try may have sent some batches already.
+    let progress = state.progress.get(path).await?;
+    let ident = match (&forward.remember, &progress) {
+        (
+            Some(_),
+            Some(Progress {
+                ident: Some(ident), ..
+            }),
+        ) => Some(ident.clone()),
+        (Some(original), _) => Some(state.idents.store(original).await?),
+        (None, _) => None,
     };
     if let Some(ident) = &ident {
         forward = forward.add_ident(ident);
     }
-    let sent = sender.forward(list, &raw, &forward).await;
-    // Nobody got the ident, and a retry stores the original again.
-    if sent.is_err()
-        && let Some(ident) = &ident
-        && let Err(e) = store.remove(ident).await
-    {
-        error!("Could not remove unused ident {ident}: {e}");
+    if let Some(progress) = &progress {
+        forward
+            .recipients
+            .retain(|recipient| !progress.sent.contains(recipient));
     }
-    let skipped = match sent {
+    let skipped = match sender.forward(list, &raw, &forward).await {
         Ok(skipped) => skipped,
         // Trying again does not help, and there is nobody to miss it.
-        Err(SendError::NoRecipients) => {
-            warn!("Nobody to forward {path:?} to");
+        Err(ForwardError {
+            error: SendError::NoRecipients,
+            ..
+        }) => {
+            match &progress {
+                Some(_) => info!("Everyone got {path:?} on earlier tries"),
+                None => {
+                    warn!("Nobody to forward {path:?} to");
+                    remove_unused_ident(state, ident.as_deref()).await;
+                }
+            }
             vec![]
         }
-        Err(e) => return Err(e.into()),
+        Err(ForwardError { sent, error }) => {
+            if sent.is_empty() && progress.is_none() {
+                remove_unused_ident(state, ident.as_deref()).await;
+            } else if let Err(e) = state.progress.record(path, ident.as_deref(), &sent).await {
+                error!(
+                    "Could not record who already got {path:?}, a retry sends it to them again: {e}"
+                );
+            }
+            return Err(error.into());
+        }
     };
+    if progress.is_some()
+        && let Err(e) = state.progress.forget(path).await
+    {
+        error!("Could not forget the progress of {path:?}: {e}");
+    }
     let target = scanner::move_to(path, MailFolder::Cur).await?;
     if !skipped.is_empty() {
         let notification = Notification::SkippedRecipients {
@@ -144,6 +176,15 @@ async fn handle_forward(
         notify_or_log(notifier, notification).await;
     }
     Ok(Outcome::Forwarded)
+}
+
+/// Nobody got the ident, and a retry stores the original again.
+async fn remove_unused_ident(state: &State, ident: Option<&str>) {
+    if let Some(ident) = ident
+        && let Err(e) = state.idents.remove(ident).await
+    {
+        error!("Could not remove unused ident {ident}: {e}");
+    }
 }
 
 async fn handle_moderation(
@@ -181,7 +222,7 @@ async fn handle_moderation(
 
 async fn process_mail(
     list: &impl Mailinglist,
-    store: &IdentStore,
+    state: &State,
     sender: &Sender,
     notifier: &impl Notifier,
     authserv_id: Option<&str>,
@@ -198,13 +239,13 @@ async fn process_mail(
     };
 
     let original = match incoming.recipient.ident() {
-        Some(ident) => store.get(ident).await?,
+        Some(ident) => state.idents.get(ident).await?,
         None => None,
     };
 
     match decide(list, &incoming, original.as_ref()) {
         Action::Forward(forward) => {
-            handle_forward(forward, list, store, sender, notifier, path, raw).await
+            handle_forward(forward, list, state, sender, notifier, path, raw).await
         }
         Action::HoldForModeration { moderators, reason } => {
             handle_moderation(moderators, reason, sender, path, incoming).await
@@ -226,6 +267,7 @@ mod tests {
     use crate::interface::Unaccepted;
     use crate::interface::mock::MockMailinglist;
     use crate::notify::RecordingNotifier;
+    use crate::retry::RetryConfig;
     use mail_parser::MessageParser;
     use std::path::PathBuf;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -278,6 +320,8 @@ mod tests {
                             // refuses recipients like a relay without that user
                             if address().starts_with("unknown") {
                                 "550 no such user\r\n"
+                            } else if address().starts_with("busy") {
+                                "450 try again later\r\n"
                             } else {
                                 to.push(address());
                                 "250 ok\r\n"
@@ -315,10 +359,12 @@ mod tests {
 
     struct Setup {
         mailbox: PathBuf,
-        store: IdentStore,
+        state: State,
         sender: Sender,
         sent: UnboundedReceiver<Sent>,
         notifier: RecordingNotifier,
+        /// Of the fake SMTP server, for a [`Sender`] of its own.
+        port: u16,
     }
 
     async fn setup(name: &str) -> Setup {
@@ -326,7 +372,7 @@ mod tests {
             std::env::temp_dir().join(format!("qedlists2-handler-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&mailbox);
         std::fs::create_dir_all(mailbox.join(MailFolder::New)).unwrap();
-        let store = IdentStore::open(mailbox.join("idents.sqlite"))
+        let state = State::open(mailbox.join("state.sqlite"), RetryConfig::default())
             .await
             .unwrap();
         let (port, sent) = fake_smtp().await;
@@ -334,10 +380,11 @@ mod tests {
         let sender = Sender::new(owner, &format!("smtp://127.0.0.1:{port}")).unwrap();
         Setup {
             mailbox,
-            store,
+            state,
             sender,
             sent,
             notifier: RecordingNotifier::default(),
+            port,
         }
     }
 
@@ -369,7 +416,7 @@ mod tests {
             "vorstand@qed-verein.de",
             "Max <max@example.org>",
         );
-        let outcome = handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+        let outcome = handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
             .await
             .unwrap();
         assert_eq!(outcome, Outcome::Forwarded);
@@ -402,7 +449,7 @@ mod tests {
             &recipient,
             "V2 <v2@qed-verein.de>",
         );
-        let outcome = handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+        let outcome = handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
             .await
             .unwrap();
         assert_eq!(outcome, Outcome::Forwarded);
@@ -439,7 +486,7 @@ mod tests {
             "t <teili@qed-verein.de>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Held
@@ -461,7 +508,7 @@ mod tests {
             "o <orga@qed-verein.de>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Rejected
@@ -471,7 +518,7 @@ mod tests {
         let path = s.mailbox.join(MailFolder::New).join("garbage");
         std::fs::write(&path, "no headers at all").unwrap();
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Rejected
@@ -497,7 +544,7 @@ mod tests {
             "Mail Delivery System <MAILER-DAEMON@example.org>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Forwarded
@@ -537,7 +584,7 @@ mod tests {
         ]);
         let path = deliver_to_austausch(&s.mailbox, "1");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Forwarded
@@ -559,7 +606,7 @@ mod tests {
         let list = list_with_receivers(&["unknown@qed-verein.de", "unknown2@qed-verein.de"]);
         let path = deliver_to_austausch(&s.mailbox, "1");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Failed
@@ -591,7 +638,7 @@ Authentication-Results: mx; dmarc=pass header.from=qed-verein.de\nFrom: t1@qed-v
         };
         let path = write("ours", "WEBMASTER@qed-verein.de");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Failed
@@ -601,7 +648,7 @@ Authentication-Results: mx; dmarc=pass header.from=qed-verein.de\nFrom: t1@qed-v
         // Anyone can add the header, it only counts on mails from the owner.
         let path = write("forged", "t1@qed-verein.de");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Failed
@@ -630,7 +677,7 @@ From: someone@example.org\n{CONTROL_HEADER}: yes\n\nText\n"
         // Otherwise it would count as ours once the forward, sent by the
         // owner, failed on another of our lists.
         let path = write("forged", "someone@example.org");
-        handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+        handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
             .await
             .unwrap();
         let forwarded = s.sent.recv().await.unwrap();
@@ -638,7 +685,7 @@ From: someone@example.org\n{CONTROL_HEADER}: yes\n\nText\n"
 
         // A failure of the forward must not cause the next notification.
         let path = write("ours", "webmaster@qed-verein.de");
-        handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+        handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
             .await
             .unwrap();
         let forwarded = s.sent.recv().await.unwrap();
@@ -652,7 +699,7 @@ From: someone@example.org\n{CONTROL_HEADER}: yes\n\nText\n"
         let list = list_with_receivers(&[]);
         let path = deliver_to_austausch(&s.mailbox, "forward");
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Forwarded
@@ -669,7 +716,7 @@ From: someone@example.org\n{CONTROL_HEADER}: yes\n\nText\n"
             "t <teili@qed-verein.de>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Held
@@ -692,13 +739,13 @@ From: someone@example.org\n{CONTROL_HEADER}: yes\n\nText\n"
             "vorstand@qed-verein.de",
             "Max <max@example.org>",
         );
-        let error = handle_mail(&list, &s.store, &sender, &s.notifier, None, &path)
+        let error = handle_mail(&list, &s.state, &sender, &s.notifier, None, &path)
             .await
             .unwrap_err();
         assert!(!error.is_permanent(), "{error}");
         assert!(path.exists());
         // the retry stores it again
-        assert_eq!(s.store.count().await, 0);
+        assert_eq!(s.state.idents.count().await, 0);
     }
 
     #[tokio::test]
@@ -714,11 +761,80 @@ From: someone@example.org\n{CONTROL_HEADER}: yes\n\nText\n"
             "Max <max@example.org>",
         );
         assert_eq!(
-            handle_mail(&list, &s.store, &s.sender, &s.notifier, None, &path)
+            handle_mail(&list, &s.state, &s.sender, &s.notifier, None, &path)
                 .await
                 .unwrap(),
             Outcome::Failed
         );
-        assert_eq!(s.store.count().await, 0);
+        assert_eq!(s.state.idents.count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn large_lists_are_sent_in_batches() {
+        let mut s = setup("batches").await;
+        let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
+        let sender = Sender::new(owner, &format!("smtp://127.0.0.1:{}", s.port))
+            .unwrap()
+            .with_max_recipients(2);
+        let list = list_with_receivers(&["t1@example.org", "t2@example.org", "t3@example.org"]);
+        let path = deliver_to_austausch(&s.mailbox, "1");
+        let outcome = handle_mail(&list, &s.state, &sender, &s.notifier, None, &path)
+            .await
+            .unwrap();
+        assert_eq!(outcome, Outcome::Forwarded);
+        assert_eq!(
+            s.sent.recv().await.unwrap().to,
+            ["t1@example.org", "t2@example.org"]
+        );
+        assert_eq!(s.sent.recv().await.unwrap().to, ["t3@example.org"]);
+    }
+
+    #[tokio::test]
+    async fn a_retry_sends_only_to_those_still_missing_with_the_same_ident() {
+        let mut s = setup("partial").await;
+        let owner = MailAddress::new("webmaster@qed-verein.de").unwrap();
+        let sender = Sender::new(owner, &format!("smtp://127.0.0.1:{}", s.port))
+            .unwrap()
+            .with_max_recipients(1);
+        let mut list = MockMailinglist::vorstand();
+        list.receivers = vec![
+            MailAddress::new("v1@qed-verein.de").unwrap(),
+            MailAddress::new("busy@qed-verein.de").unwrap(),
+        ];
+        let path = deliver(
+            &s.mailbox,
+            "1",
+            "max@example.org",
+            "vorstand@qed-verein.de",
+            "Max <max@example.org>",
+        );
+        let ident_of = |sent: &Sent| {
+            let parsed = MessageParser::new().parse(sent.data.as_bytes()).unwrap();
+            let from = parsed.headers().from().unwrap().first().unwrap();
+            let address = from.address().unwrap().to_string();
+            address.split(['+', '@']).nth(1).unwrap().to_string()
+        };
+
+        // The relay refuses the second batch for now.
+        let error = handle_mail(&list, &s.state, &sender, &s.notifier, None, &path)
+            .await
+            .unwrap_err();
+        assert!(!error.is_permanent(), "{error}");
+        assert!(path.exists());
+        let first = s.sent.recv().await.unwrap();
+        assert_eq!(first.to, ["v1@qed-verein.de"]);
+        // v1 can reply to it, so it is kept.
+        assert_eq!(s.state.idents.count().await, 1);
+
+        list.receivers[1] = MailAddress::new("v2@qed-verein.de").unwrap();
+        let outcome = handle_mail(&list, &s.state, &sender, &s.notifier, None, &path)
+            .await
+            .unwrap();
+        assert_eq!(outcome, Outcome::Forwarded);
+        let second = s.sent.recv().await.unwrap();
+        assert_eq!(second.to, ["v2@qed-verein.de"]);
+        assert_eq!(ident_of(&second), ident_of(&first));
+        assert_eq!(s.state.idents.count().await, 1);
+        assert_eq!(s.state.progress.get(&path).await.unwrap(), None);
     }
 }

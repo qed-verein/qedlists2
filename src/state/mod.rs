@@ -4,8 +4,13 @@ use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::path::Path;
 
+mod progress;
+
+pub use progress::{ForwardProgress, Progress, ProgressError};
+
 /// Opens (and creates, if necessary) the sqlite database at `file`. It holds
-/// all of our state (originals, retries, reported addresses) in one database.
+/// all of our state (originals, retries, reported addresses, progress of
+/// forwards) in one database.
 /// Each store creates its own tables.
 pub async fn open(file: impl AsRef<Path>) -> Result<SqlitePool, sqlx::Error> {
     let options = SqliteConnectOptions::new()
@@ -20,6 +25,7 @@ pub struct State {
     pub idents: IdentStore,
     pub retries: Retries,
     pub reported: ReportedAddresses,
+    pub progress: ForwardProgress,
 }
 
 impl State {
@@ -28,7 +34,8 @@ impl State {
         Ok(Self {
             idents: IdentStore::with_pool(pool.clone()).await?,
             retries: Retries::open(pool.clone(), retry).await?,
-            reported: ReportedAddresses::open(pool).await?,
+            reported: ReportedAddresses::open(pool.clone()).await?,
+            progress: ForwardProgress::open(pool).await?,
         })
     }
 }
