@@ -1,0 +1,3 @@
+# Only the socket of postfix (see docker-compose.yml)
+*
+!.gitignore

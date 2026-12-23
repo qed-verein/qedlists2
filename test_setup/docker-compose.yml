@@ -25,9 +25,12 @@ services:
     ports:
       - "127.0.0.1:${QEDLISTS_TEST_SMTP_PORT:-2525}:25"
       - "127.0.0.1:${QEDLISTS_TEST_QUEUE_PORT:-2580}:2580"
+    volumes:
+      # SMTP on a Unix socket, at smtp-socket/smtp on the host (see postfix/Dockerfile)
+      - ./smtp-socket:/var/spool/postfix/public/russell
     healthcheck:
-      # SMTP and the queue port (see postfix/start.sh)
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 25 && nc -z 127.0.0.1 2580"]
+      # SMTP, the socket and the queue port (see postfix/start.sh)
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 25 && test -S /var/spool/postfix/public/russell/smtp && nc -z 127.0.0.1 2580"]
       interval: 10s
       start_period: 30s
       start_interval: 1s

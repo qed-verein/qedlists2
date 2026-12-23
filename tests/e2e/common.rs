@@ -100,6 +100,18 @@ fn smtp_url() -> String {
     format!("smtp://127.0.0.1:{port}")
 }
 
+/// postfix's SMTP on a Unix socket, see `test_setup/docker-compose.yml`
+fn smtp_socket() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("test_setup/smtp-socket/smtp")
+}
+
+/// How the binary reaches postfix
+#[derive(Debug, Clone, Copy)]
+pub enum Smtp {
+    Tcp,
+    UnixSocket,
+}
+
 /// Whether the mail server still has an undelivered mail for `address`.
 /// We only check case-insensitively if the address is somewhere in the
 /// response, to minimize dependence on the exact format.
@@ -271,6 +283,10 @@ pub struct Qedlists {
 impl Qedlists {
     /// Prepares environment and starts the binary
     pub fn start(token: &str, lists: &[&str]) -> Self {
+        Self::start_with(token, lists, Smtp::Tcp)
+    }
+
+    pub fn start_with(token: &str, lists: &[&str], smtp: Smtp) -> Self {
         let dir = std::env::temp_dir().join(format!("qedlists2-{token}"));
         let _ = std::fs::remove_dir_all(&dir);
         let maildir = dir.join("maildir");
@@ -281,7 +297,17 @@ impl Qedlists {
         let log = std::fs::File::create(dir.join("log")).unwrap();
         let config = dir.join("config.toml");
         std::fs::write(&config, "").unwrap();
-        let smtp_url = smtp_url();
+        let smtp = match smtp {
+            Smtp::Tcp => ["--smtp-url".into(), smtp_url()],
+            Smtp::UnixSocket => {
+                let socket = smtp_socket();
+                assert!(
+                    socket.exists(),
+                    "No socket at {socket:?}, is test_setup running?"
+                );
+                ["--smtp-socket".into(), socket.to_str().unwrap().to_string()]
+            }
+        };
         let database_url = database_url();
         let child = Command::new(env!("CARGO_BIN_EXE_russell-list"))
             // avoid picking up a stray config file
@@ -292,7 +318,7 @@ impl Qedlists {
             .arg("--state-db")
             .arg(dir.join("state.sqlite"))
             .args(["--database-url", &database_url])
-            .args(["--smtp-url", &smtp_url])
+            .args(smtp)
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .stdin(Stdio::null())

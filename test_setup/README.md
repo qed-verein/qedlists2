@@ -15,6 +15,8 @@ starten. Dann ist verfügbar:
   - handlet + subaddressing
   - gibt jeder Adresse ein eigenes Postfach (siehe unten),
   - gibt alles für lokale Verteilung an dovecot weiter.
+- SMTP auf einem Unix-Socket: `./smtp-socket/smtp`, sonst wie oben.
+  - Nur unter Linux: Mit Docker Desktop unter macOS kommen Unix-Sockets über Bind-Mounts nicht beim Host an.
 - Mail-Queue (postfix): `127.0.0.1:2580` (`QEDLISTS_TEST_QUEUE_PORT`)
   - schickt bei jeder Verbindung die aktuelle Queue (`postqueue -j`) und schließt sie dann.
 - IMAP (dovecot): `127.0.0.1:1143` (`QEDLISTS_TEST_IMAP_PORT`)

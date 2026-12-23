@@ -43,3 +43,25 @@ async fn invalid_list_is_reported() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn mails_can_be_sent_over_a_unix_socket() {
+    let t = token();
+    let db = qeddb().await;
+    create_list(
+        &db,
+        &t,
+        "manual",
+        "never",
+        &[Subscription::new(address("alice", &t)).receiver()],
+    )
+    .await;
+    let mut qedlists = Qedlists::start_with(&t, &[&t], Smtp::UnixSocket);
+
+    let subject = format!("Over the socket {t}");
+    qedlists.deliver(&t, &Incoming::new("someone@example.org", &t, &subject));
+    qedlists
+        .wait_for_mail(&mailbox("alice"), &subject)
+        .await
+        .unwrap();
+}
