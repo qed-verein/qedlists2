@@ -22,7 +22,7 @@ impl NotificationTexts for QedNotificationTexts {
                 address,
                 reason,
             } => format!(
-                "Das Senden an die Adresse {address:?} auf der Mailingliste {list} schlägt fehl: {reason}. \n\nBis sie in der QED-DB korrigiert ist, wird sie in allen Listen ausgelassen."
+                "Das Senden an die Adresse {address:?} auf der Mailingliste {list} schlägt fehl: {reason}.\n\nBis sie in der QED-DB korrigiert ist, wird sie in allen Listen ausgelassen."
             ),
             Notification::SkippedRecipients { mail, recipients } => {
                 let recipients: Vec<String> = recipients.iter().map(ToString::to_string).collect();
@@ -36,10 +36,63 @@ impl NotificationTexts for QedNotificationTexts {
                  Sobald das Problem behoben ist, kann sie für einen neuen Versuch zurück nach new/ verschoben werden."
             ),
             Notification::InvalidList { mailbox, reason } => format!(
-                "Die Mailingliste {mailbox} kann nicht geladen werden: {reason}
-
+                "Die Mailingliste {mailbox} kann nicht geladen werden: {reason}\n\n\
                  Bis sie in der QED-DB korrigiert ist, werden ihre Mails nicht verarbeitet."
             ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interface::MailAddress;
+
+    /// One of each kind. The match makes a new kind fail to compile here
+    /// until it is added.
+    fn examples() -> Vec<Notification> {
+        let all = vec![
+            Notification::InvalidAddress {
+                list: "liste@lists.qed-verein.de".into(),
+                address: "a b@example.org".into(),
+                reason: "invalid".into(),
+            },
+            Notification::SkippedRecipients {
+                mail: "new/1".into(),
+                recipients: vec![MailAddress::new("a@example.org").unwrap()],
+            },
+            Notification::GaveUp {
+                mail: "new/1".into(),
+                reason: "SMTP error".into(),
+            },
+            Notification::InvalidList {
+                mailbox: "liste".into(),
+                reason: "unknown kind".into(),
+            },
+        ];
+        for notification in &all {
+            match notification {
+                Notification::InvalidAddress { .. }
+                | Notification::SkippedRecipients { .. }
+                | Notification::GaveUp { .. }
+                | Notification::InvalidList { .. } => {}
+            }
+        }
+        all
+    }
+
+    /// Catches indentation of the source code that ends up in the text,
+    /// e.g. from a string literal continued on the next line without `\`.
+    #[test]
+    fn texts_have_no_stray_whitespace() {
+        let texts = QedNotificationTexts;
+        for notification in examples() {
+            let subject = texts.subject(&notification);
+            let body = texts.body(&notification);
+            for line in subject.lines().chain(body.lines()) {
+                assert_eq!(line, line.trim(), "{notification:?}: {line:?}");
+                assert!(!line.contains("  "), "{notification:?}: {line:?}");
+            }
         }
     }
 }
