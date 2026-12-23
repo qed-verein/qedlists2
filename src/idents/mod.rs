@@ -15,6 +15,14 @@ pub enum IdentStoreError {
     InvalidAddress(String),
 }
 
+impl IdentStoreError {
+    /// Whether trying again cannot help: a stored address stays invalid,
+    /// while the database may come back.
+    pub fn is_permanent(&self) -> bool {
+        matches!(self, IdentStoreError::InvalidAddress(_))
+    }
+}
+
 /// Persistent storage of the originals we can reply to, in a sqlite database.
 /// Lookups are case-insensitive.
 #[derive(Debug, Clone)]

@@ -42,7 +42,8 @@ impl HandleError {
     pub fn is_permanent(&self) -> bool {
         match self {
             HandleError::Address(_) => true,
-            HandleError::Io(_) | HandleError::Store(_) => false,
+            HandleError::Io(_) => false,
+            HandleError::Store(e) => e.is_permanent(),
             HandleError::Send(e) => e.is_permanent(),
         }
     }
@@ -230,6 +231,14 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    #[test]
+    fn invalid_stored_addresses_are_permanent() {
+        let invalid = HandleError::from(IdentStoreError::InvalidAddress("a b".into()));
+        assert!(invalid.is_permanent());
+        let down = HandleError::from(IdentStoreError::Sqlx(sqlx::Error::PoolTimedOut));
+        assert!(!down.is_permanent());
+    }
 
     #[derive(Debug)]
     struct Sent {
