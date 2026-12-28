@@ -52,6 +52,9 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Share compile cache between the test jobs
+          shared-key: tests
       - run: cargo test --locked
 
   e2e:
@@ -65,6 +68,9 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Share compile cache between the test jobs
+          shared-key: tests
       - name: Start test setup
         working-directory: test_setup
         run: MAIL_UID=$(id -u) MAIL_GID=$(id -g) docker compose up -d --build --wait
