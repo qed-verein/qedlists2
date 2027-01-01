@@ -3,7 +3,7 @@
 //! incoming mails, so the logic does not depend on the mail parser.
 
 use crate::headers::{CONTROL_HEADER, LIST_MARKER_HEADER};
-use crate::interface::MailAddress;
+use crate::interface::{ListRecipient, MailAddress};
 use crate::logic::IncomingMail;
 use mail_parser::{HeaderName, Mailbox, Message, MessageParser};
 
@@ -112,7 +112,7 @@ pub fn parse(
         envelope_text(header.raw_value())
     };
     let recipient = first_envelope(HeaderName::DeliveredTo)
-        .and_then(|text| MailAddress::parse_with_ident(text).ok())
+        .and_then(|text| ListRecipient::parse(text).ok())
         .ok_or(ProcessingError::MissingRecipient)?;
     // `<>` is the empty sender of bounces, not a missing one.
     let envelope_from = match first_envelope(HeaderName::ReturnPath) {
@@ -162,6 +162,7 @@ fn is_marked_by_owner(message: &Message, owner: &MailAddress) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::idents::ident::Ident;
     use crate::interface::{AuthResult, CheckResults, SpamResult};
 
     fn addresses(list: &[MailAddress]) -> Vec<String> {
@@ -263,8 +264,8 @@ Hi\n";
     fn parses_mails_written_by_dovecot() {
         let mail = parse(DOVECOT_MAIL, None, &owner()).unwrap();
         assert_eq!(mail.envelope_from.unwrap().address(), "root@postfix.test");
-        assert_eq!(mail.recipient.address(), "foo@qed-verein.de");
-        assert_eq!(mail.recipient.ident(), Some("bar"));
+        assert_eq!(mail.recipient.address().address(), "foo@qed-verein.de");
+        assert_eq!(mail.recipient.ident(), Some(&Ident::new("bar")));
         assert_eq!(mail.from.display_name(), Some("Me"));
         assert_eq!(mail.from.address(), "me@localhost");
         assert_eq!(

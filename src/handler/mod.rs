@@ -1,5 +1,6 @@
 //! Executes actions that were determined by the logic.
 use crate::idents::IdentStoreError;
+use crate::idents::ident::Ident;
 use crate::incoming;
 use crate::interface::{InvalidAddress, MailAddress, Mailinglist};
 use crate::logic::{Action, Forward, IncomingMail, NotAccepted, decide};
@@ -175,7 +176,7 @@ async fn handle_forward(
                 info!("Everyone got {path:?} on earlier tries");
             } else {
                 warn!("Nobody to forward {path:?} to");
-                remove_unused_ident(state, ident.as_deref()).await;
+                remove_unused_ident(state, ident.as_ref()).await;
             }
             (*delivery, None)
         }
@@ -195,16 +196,14 @@ async fn handle_forward(
     };
     if let Some(error) = error {
         if !delivery.sent.is_empty() {
-            let recorded = state
-                .progress
-                .record(path, ident.as_deref(), &delivery.sent);
+            let recorded = state.progress.record(path, ident.as_ref(), &delivery.sent);
             if let Err(e) = recorded.await {
                 error!(
                     "Could not record who already got {path:?}, a retry sends it to them again: {e}"
                 );
             }
         } else if progress.is_none() {
-            remove_unused_ident(state, ident.as_deref()).await;
+            remove_unused_ident(state, ident.as_ref()).await;
         }
         return Err(error);
     }
@@ -232,7 +231,7 @@ async fn handle_forward(
 }
 
 /// Nobody got the ident, and a retry stores the original again.
-async fn remove_unused_ident(state: &State, ident: Option<&str>) {
+async fn remove_unused_ident(state: &State, ident: Option<&Ident>) {
     if let Some(ident) = ident
         && let Err(e) = state.idents.remove(ident).await
     {

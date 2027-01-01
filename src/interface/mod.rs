@@ -2,11 +2,13 @@ pub mod address;
 #[cfg(test)]
 pub mod mock;
 pub mod policy;
+pub mod recipient;
 pub mod source;
 pub mod spam;
 
 pub use address::{InvalidAddress, MailAddress};
 pub use policy::{Access, Policy, Unaccepted};
+pub use recipient::ListRecipient;
 pub use source::{ListSource, LoadedList, Lookup, UnsendableAddress};
 pub use spam::{AuthResult, CheckResults, SpamPolicy, SpamResult};
 

@@ -1,9 +1,12 @@
+use crate::idents::ident::Ident;
 use crate::interface::MailAddress;
 use crate::logic::{IDENT_LENGTH, StoredOriginal};
 use crate::state;
 use rand::distr::Distribution;
 use sqlx::SqlitePool;
 use std::path::Path;
+
+pub mod ident;
 
 const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -62,7 +65,7 @@ impl IdentStore {
     }
 
     /// Stores the original and returns its new ident.
-    pub async fn store(&self, original: &StoredOriginal) -> Result<String, IdentStoreError> {
+    pub async fn store(&self, original: &StoredOriginal) -> Result<Ident, IdentStoreError> {
         let mut tx = self.pool.begin().await?;
         let ident = generate_ident(&mut rand::rng());
         // A duplicate ident triggers a constraint error and is so unlikely that probably something
@@ -88,9 +91,9 @@ impl IdentStore {
         Ok(ident)
     }
 
-    pub async fn remove(&self, ident: &str) -> Result<(), IdentStoreError> {
+    pub async fn remove(&self, ident: &Ident) -> Result<(), IdentStoreError> {
         sqlx::query("DELETE FROM reply_idents WHERE ident = ?")
-            .bind(ident.to_ascii_lowercase())
+            .bind(ident)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -104,11 +107,10 @@ impl IdentStore {
             .unwrap()
     }
 
-    pub async fn get(&self, ident: &str) -> Result<Option<StoredOriginal>, IdentStoreError> {
-        let ident = ident.to_ascii_lowercase();
+    pub async fn get(&self, ident: &Ident) -> Result<Option<StoredOriginal>, IdentStoreError> {
         let list: Option<String> =
             sqlx::query_scalar("SELECT list FROM reply_idents WHERE ident = ?")
-                .bind(&ident)
+                .bind(ident)
                 .fetch_optional(&self.pool)
                 .await?;
         let Some(list) = list else {
@@ -117,7 +119,7 @@ impl IdentStore {
         let rows: Vec<(Option<String>, String)> = sqlx::query_as(
             "SELECT display_name, address FROM ident_reply_target WHERE ident = ? ORDER BY position",
         )
-        .bind(&ident)
+        .bind(ident)
         .fetch_all(&self.pool)
         .await?;
         let reply_to = rows
@@ -132,12 +134,15 @@ impl IdentStore {
     }
 }
 
-fn generate_ident(rng: &mut (impl rand::CryptoRng + rand::RngExt)) -> String {
+fn generate_ident(rng: &mut (impl rand::CryptoRng + rand::RngExt)) -> Ident {
     let dist = rand::distr::slice::Choose::new(ALPHABET).unwrap();
-    dist.sample_iter(rng)
-        .take(IDENT_LENGTH)
-        .map(|&b| b as char)
-        .collect()
+    Ident::new(
+        &dist
+            .sample_iter(rng)
+            .take(IDENT_LENGTH)
+            .map(|&b| b as char)
+            .collect::<String>(),
+    )
 }
 
 #[cfg(test)]
@@ -167,17 +172,25 @@ mod tests {
     async fn stores_and_retrieves() {
         let store = IdentStore::open(temp_file("retrieve")).await.unwrap();
         let ident = store.store(&original()).await.unwrap();
-        assert_eq!(ident.len(), IDENT_LENGTH);
-        assert!(ident.bytes().all(|b| ALPHABET.contains(&b)));
+        assert_eq!(ident.underlying_ref().len(), IDENT_LENGTH);
+        assert!(
+            ident
+                .underlying_ref()
+                .bytes()
+                .all(|b| ALPHABET.contains(&b))
+        );
 
         let loaded = store.get(&ident).await.unwrap().unwrap();
         assert_eq!(loaded, original());
         assert_eq!(loaded.reply_to[0].display_name(), Some("Foo Bär"));
         assert_eq!(loaded.reply_to[1].display_name(), None);
 
-        let upper = store.get(&ident.to_ascii_uppercase()).await.unwrap();
+        let upper = store
+            .get(&Ident::new(&ident.underlying_ref().to_ascii_uppercase()))
+            .await
+            .unwrap();
         assert_eq!(upper, Some(original()));
-        assert_eq!(store.get("unknown").await.unwrap(), None);
+        assert_eq!(store.get(&Ident::new("unknown")).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -185,7 +198,10 @@ mod tests {
         let store = IdentStore::open(temp_file("remove")).await.unwrap();
         let ident = store.store(&original()).await.unwrap();
         let other = store.store(&original()).await.unwrap();
-        store.remove(&ident.to_ascii_uppercase()).await.unwrap();
+        store
+            .remove(&Ident::new(&ident.underlying_ref().to_ascii_uppercase()))
+            .await
+            .unwrap();
         assert_eq!(store.get(&ident).await.unwrap(), None);
         assert!(store.get(&other).await.unwrap().is_some());
         let reply_to: i64 =

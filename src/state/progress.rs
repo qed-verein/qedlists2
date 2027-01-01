@@ -1,3 +1,4 @@
+use crate::idents::ident::Ident;
 use crate::interface::MailAddress;
 use sqlx::SqlitePool;
 use std::os::unix::ffi::OsStrExt;
@@ -15,7 +16,7 @@ pub struct ForwardProgress {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progress {
     /// The ident the mail was sent with, if it has one.
-    pub ident: Option<String>,
+    pub ident: Option<Ident>,
     /// The recipients that already got the mail.
     pub sent: Vec<MailAddress>,
 }
@@ -45,7 +46,7 @@ impl ForwardProgress {
     /// The progress of the mail at `path` (in `new`), if an earlier try got
     /// that far.
     pub async fn get(&self, path: &Path) -> Result<Option<Progress>, ProgressError> {
-        let ident: Option<(Option<String>,)> =
+        let ident: Option<(Option<Ident>,)> =
             sqlx::query_as("SELECT ident FROM forward_progress WHERE path = ?")
                 .bind(bytes(path))
                 .fetch_optional(&self.pool)
@@ -72,7 +73,7 @@ impl ForwardProgress {
     pub async fn record(
         &self,
         path: &Path,
-        ident: Option<&str>,
+        ident: Option<&Ident>,
         sent: &[MailAddress],
     ) -> Result<(), sqlx::Error> {
         let mut transaction = self.pool.begin().await?;
@@ -148,20 +149,21 @@ mod tests {
         let path = Path::new("/maildir/vorstand/new/1");
         assert_eq!(progress.get(path).await.unwrap(), None);
 
+        let ident = Ident::new("abc");
         progress
-            .record(path, Some("abc"), &[addr("A@example.org")])
+            .record(path, Some(&ident), &[addr("A@example.org")])
             .await
             .unwrap();
         progress
             .record(
                 path,
-                Some("abc"),
+                Some(&ident),
                 &[addr("a@example.org"), addr("b@example.org")],
             )
             .await
             .unwrap();
         let got = progress.get(path).await.unwrap().unwrap();
-        assert_eq!(got.ident.as_deref(), Some("abc"));
+        assert_eq!(got.ident, Some(ident));
         assert_eq!(got.sent, [addr("a@example.org"), addr("b@example.org")]);
         assert_eq!(progress.get(Path::new("/other")).await.unwrap(), None);
 

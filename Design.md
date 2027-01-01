@@ -73,15 +73,15 @@ Diese Datei sammelt Spezialwissen über E-Mails (sowohl Spezifikation als auch t
 
 ### Subadressen (`liste+ident@…`)
 
-- **Code:** `MailAddress::parse_with_ident` (`src/interface/address.rs`), `recipient_delimiter` in `test_setup/postfix/main.cf`
-- **Was/Wieso:** Mit `recipient_delimiter = +` stellt postfix `liste+beliebig@…` in die Mailbox von `liste@…` zu, und die vollständige Adresse bleibt für uns sichtbar. Dovecot muss das Trennzeichen ebenfalls kennen, damit es beim Zustellen per LMTP die Mailbox von `liste@…` findet. `+` ist dort der Standard für `recipient_delimiter`. Alles nach dem ersten `+` ist die Ident.
+- **Code:** `ListRecipient::parse` (`src/interface/recipient.rs`), `recipient_delimiter` in `test_setup/postfix/main.cf`
+- **Was/Wieso:** Mit `recipient_delimiter = +` stellt postfix `liste+beliebig@…` in die Mailbox von `liste@…` zu, und die vollständige Adresse bleibt für uns sichtbar. Dovecot muss das Trennzeichen ebenfalls kennen, damit es beim Zustellen per LMTP die Mailbox von `liste@…` findet. `+` ist dort der Standard für `recipient_delimiter`. Alles nach dem ersten `+` ist die Ident. Adressen von Listen dürfen deshalb selbst kein `+` enthalten, sonst landen Mails (und Antworten an eine Ident) bei einer anderen Liste. `check_list` (`src/logic/mod.rs`) prüft das beim Laden, so eine Liste gilt als ungültig und wird gemeldet.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5233 (Subaddress-Erweiterung, `user+detail`)
   - https://www.postfix.org/postconf.5.html#recipient_delimiter
 
 ### Idents bestehen nur aus Kleinbuchstaben und Ziffern
 
-- **Code:** `ALPHABET` in `src/idents/mod.rs`, beim Nachschlagen (`IdentStore::get`) wird die Ident kleingeschrieben
+- **Code:** `ALPHABET` in `src/idents/mod.rs`, `Ident::new` (`src/idents/ident.rs`) schreibt jede Ident klein
 - **Was/Wieso:** Weil Local Parts in der Praxis ohne Groß-/Kleinschreibung behandelt werden (s.o.), können Programme die Schreibweise einer Antwortadresse ändern. Mit einem Alphabet ohne Großbuchstaben ist das egal.
 - **Quellen:**
   - https://www.rfc-editor.org/rfc/rfc5321 (Abschnitt 2.4)

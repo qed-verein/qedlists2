@@ -59,7 +59,7 @@ fn is_check_result(name: &str) -> bool {
 }
 
 pub fn to_address(address: &MailAddress) -> Result<Address, RewriteError> {
-    Ok(address.address_with_ident().parse()?)
+    Ok(address.address().parse()?)
 }
 
 pub fn to_mailbox(address: &MailAddress) -> Result<Mailbox, RewriteError> {
@@ -257,6 +257,7 @@ pub fn rewrite(raw: &[u8], list: &ListInfo, forward: &Forward) -> Result<Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::idents::ident::Ident;
     use mail_parser::MessageParser;
 
     fn addr(name: Option<&str>, address: &str) -> MailAddress {
@@ -282,7 +283,7 @@ mod tests {
                 Some("Jörg via Würzburg27"),
                 "wuerzburg27@lists.qed-verein.de",
             )
-            .set_ident(Some("abc123".into())),
+            .with_ident(&Ident::new("abc123")),
             to: vec![addr(None, "wuerzburg27@lists.qed-verein.de")],
             recipients: vec![
                 addr(None, "secret-a@qed-verein.de"),

@@ -1,6 +1,8 @@
 use std::fmt::{Display, Formatter};
 use std::hash::{Hash, Hasher};
 
+use crate::idents::ident::Ident;
+
 /// Longest display name (in characters) we show in an attribution.
 /// A long display name could be an attempt to hide the actually
 /// relevant part (the mail address and reply-to) by pushing them
@@ -12,7 +14,6 @@ pub struct MailAddress {
     display_name: Option<String>,
     local_part: String,
     domain: String,
-    ident: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -21,7 +22,8 @@ pub struct InvalidAddress(pub String);
 
 impl MailAddress {
     /// Parse from a string. `address` may only contain an address, not
-    /// a display name. No splitting at + happens in the local part.
+    /// a display name. A `+` in the local part is kept as is, see
+    /// [`super::ListRecipient`] for addresses with an ident.
     pub fn new(address: &str) -> Result<Self, InvalidAddress> {
         let invalid = || InvalidAddress(address.into());
         let trimmed = address.trim();
@@ -39,20 +41,7 @@ impl MailAddress {
             display_name: None,
             local_part: local_part.into(),
             domain: domain.into(),
-            ident: None,
         })
-    }
-
-    pub fn parse_with_ident(address: &str) -> Result<Self, InvalidAddress> {
-        let mut parsed = Self::new(address)?;
-        if let Some((local_part, ident)) = parsed.local_part.split_once('+')
-            && !local_part.is_empty()
-            && !ident.is_empty()
-        {
-            parsed.ident = Some(ident.into());
-            parsed.local_part = local_part.into();
-        }
-        Ok(parsed)
     }
 
     pub fn with_name(name: impl Into<String>, address: &str) -> Result<Self, InvalidAddress> {
@@ -73,14 +62,6 @@ impl MailAddress {
 
     pub fn address(&self) -> String {
         format!("{}@{}", self.local_part, self.domain)
-    }
-
-    /// The address including the ident as `local+ident@domain`, if there is one.
-    pub fn address_with_ident(&self) -> String {
-        match &self.ident {
-            Some(ident) => format!("{}+{}@{}", self.local_part, ident, self.domain),
-            None => self.address(),
-        }
     }
 
     /// Name to show for a forwarded mail: the display name (or the local part
@@ -118,17 +99,22 @@ impl MailAddress {
         self.address().replace('@', " [at] ")
     }
 
-    pub fn ident(&self) -> Option<&str> {
-        self.ident.as_deref()
-    }
-
     pub fn set_display_name(mut self, display_name: Option<String>) -> Self {
         self.display_name = display_name.filter(|name| !name.is_empty());
         self
     }
 
-    pub fn set_ident(mut self, ident: Option<String>) -> Self {
-        self.ident = ident;
+    /// The address `local+ident@domain`. That is an address of its own, not
+    /// equal to the one without the ident. The local part may not contain a
+    /// `+` yet, or [`super::ListRecipient`] would split it at the wrong one.
+    /// For lists, [`crate::logic::check_list`] makes sure of that.
+    pub fn with_ident(mut self, ident: &Ident) -> Self {
+        debug_assert!(
+            !self.local_part.contains('+'),
+            "{} already contains a +",
+            self.address()
+        );
+        self.local_part = format!("{}+{ident}", self.local_part);
         self
     }
 }
@@ -168,37 +154,13 @@ mod tests {
         assert_eq!(addr.display_name(), Some("Foo Bar"));
         assert_eq!(addr.address(), "foo@qed-verein.de");
         assert_eq!(addr.to_string(), "Foo Bar <foo@qed-verein.de>");
-        assert_eq!(addr.ident(), None);
     }
 
     #[test]
-    fn new_does_not_parse_ident() {
+    fn new_does_not_split_off_an_ident() {
         let addr = MailAddress::new("list+abc@qed-verein.de").unwrap();
         assert_eq!(addr.local_part(), "list+abc");
-        assert_eq!(addr.ident(), None);
-        assert_eq!(addr.address_with_ident(), "list+abc@qed-verein.de");
-    }
-
-    #[test]
-    fn parse_with_ident_splits_ident() {
-        let addr = MailAddress::parse_with_ident("list+abc+def@qed-verein.de").unwrap();
-        assert_eq!(addr.local_part(), "list");
-        assert_eq!(addr.ident(), Some("abc+def"));
-        assert_eq!(addr.address(), "list@qed-verein.de");
-        assert_eq!(addr.address_with_ident(), "list+abc+def@qed-verein.de");
-    }
-
-    #[test]
-    fn parse_with_ident_without_ident() {
-        for input in [
-            "list@qed-verein.de",
-            "list+@qed-verein.de",
-            "+abc@qed-verein.de",
-        ] {
-            let addr = MailAddress::parse_with_ident(input).unwrap();
-            assert_eq!(addr.ident(), None);
-            assert_eq!(addr.address(), input);
-        }
+        assert_eq!(addr.address(), "list+abc@qed-verein.de");
     }
 
     #[test]
@@ -281,11 +243,17 @@ mod tests {
     }
 
     #[test]
-    fn equality_ignores_name_ident_and_case() {
+    fn with_ident_adds_to_the_local_part() {
+        let addr = MailAddress::with_name("List", "list@qed-verein.de").unwrap();
+        let with_ident = addr.clone().with_ident(&Ident::new("abc"));
+        assert_eq!(with_ident.to_string(), "List <list+abc@qed-verein.de>");
+        assert_ne!(with_ident, addr);
+    }
+
+    #[test]
+    fn equality_ignores_name_and_case() {
         let a = MailAddress::with_name("A", "Foo@QED-verein.de").unwrap();
-        let b = MailAddress::new("foo@qed-verein.de")
-            .unwrap()
-            .set_ident(Some("x".into()));
+        let b = MailAddress::new("foo@qed-verein.de").unwrap();
         assert_eq!(a, b);
     }
 }

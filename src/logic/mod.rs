@@ -1,5 +1,9 @@
-use crate::interface::{
-    Access, AuthResult, CheckResults, MailAddress, Mailinglist, Policy, SpamResult, Unaccepted,
+use crate::{
+    idents::ident::Ident,
+    interface::{
+        Access, AuthResult, CheckResults, ListRecipient, MailAddress, Mailinglist, Policy,
+        SpamResult, Unaccepted,
+    },
 };
 
 /// Length of the idents that are added to the address of a list, see
@@ -17,7 +21,7 @@ pub struct IncomingMail {
     /// empty sender (`<>`) of bounces and other delivery notifications.
     pub envelope_from: Option<MailAddress>,
     /// The recipient of the SMTP transaction (`Delivered-To`), possibly with ident.
-    pub recipient: MailAddress,
+    pub recipient: ListRecipient,
     pub from: MailAddress,
     pub reply_to: Vec<MailAddress>,
     /// Markers (see [`list_marker`]) of the lists that already forwarded this mail.
@@ -72,20 +76,19 @@ impl Forward {
     /// "reply" and "reply all" go only to the ident, and not also to the list
     /// as a new mail. Other addresses in `to` are not ours, an ident there
     /// would make them undeliverable.
-    pub fn add_ident(mut self, ident: &str) -> Self {
-        let ident = Some(ident.to_string());
+    pub fn add_ident(mut self, ident: &Ident) -> Self {
         self.to = self
             .to
             .into_iter()
             .map(|to| {
                 if to == self.from {
-                    to.set_ident(ident.clone())
+                    to.with_ident(ident)
                 } else {
                     to
                 }
             })
             .collect();
-        self.from = self.from.set_ident(ident);
+        self.from = self.from.with_ident(ident);
         self
     }
 }
@@ -110,8 +113,9 @@ pub enum RejectReason {
     IdentOfOtherList,
     #[error("Mail was already forwarded by this list")]
     Loop,
-    #[error("Address of the list is too long to add an ident")]
-    AddressTooLong,
+    /// See [`check_list`].
+    #[error("{0}")]
+    UnusableAddress(String),
     #[error("Automatic mail (e.g. auto-reply) to a reply address")]
     AutomaticReply,
     #[error("{0} (the list does not hold mails for moderation)")]
@@ -152,11 +156,25 @@ pub fn list_marker(list: &impl Mailinglist) -> String {
 /// Checks whether `list` can be handled at all, independent of a mail. A list
 /// that fails this should not be used: every mail would be rejected.
 pub fn check_list(list: &impl Mailinglist) -> Result<(), String> {
-    let local_part = list.address_from().local_part().len();
-    if list.policy().repliers.is_some() && local_part + 1 + IDENT_LENGTH > MAX_LOCAL_PART_LENGTH {
+    // Everything after the first `+` counts as the ident, so mails to such an
+    // address, or to it with an ident, would end up at another list.
+    let no_plus = |address: &MailAddress| match address.local_part().contains('+') {
+        true => Err(format!(
+            "The address {} may not contain a +, it separates the ident",
+            address.address()
+        )),
+        false => Ok(()),
+    };
+    no_plus(&list.address())?;
+    if list.policy().repliers.is_none() {
+        return Ok(());
+    }
+    let from = list.address_from();
+    no_plus(&from)?;
+    if from.local_part().len() + 1 + IDENT_LENGTH > MAX_LOCAL_PART_LENGTH {
         return Err(format!(
             "The address {} is too long to add an ident: the local part may have at most {} characters",
-            list.address_from().address(),
+            from.address(),
             MAX_LOCAL_PART_LENGTH - 1 - IDENT_LENGTH
         ));
     }
@@ -244,8 +262,8 @@ pub fn decide(
 
     if ident.is_none() {
         // Also checked by `check_list`, a list that fails it should not get here.
-        if check_list(list).is_err() {
-            return Action::Reject(RejectReason::AddressTooLong);
+        if let Err(reason) = check_list(list) {
+            return Action::Reject(RejectReason::UnusableAddress(reason));
         }
         // Replies go to a single Reply-To, otherwise to From.
         let reply_target = match mail.reply_to.as_slice() {
@@ -327,14 +345,14 @@ mod tests {
     use crate::interface::mock::MockMailinglist;
 
     fn addr(address: &str) -> MailAddress {
-        MailAddress::parse_with_ident(address).unwrap()
+        MailAddress::new(address).unwrap()
     }
 
     fn mail(envelope_from: &str, recipient: &str) -> IncomingMail {
         let from = MailAddress::with_name("Max Muster", envelope_from).unwrap();
         IncomingMail {
             envelope_from: Some(addr(envelope_from)),
-            recipient: addr(recipient),
+            recipient: ListRecipient::parse(recipient).unwrap(),
             reply_to: vec![],
             processed_by: vec![],
             // `From` authenticated, no spam
@@ -391,17 +409,12 @@ mod tests {
         let incoming = mail("max@example.org", "vorstand@qed-verein.de");
         let mut forward = forward(decide(&list, &incoming, None));
         forward.to.push(addr("someone@example.org"));
-        let forward = forward.add_ident("abc");
+        let forward = forward.add_ident(&Ident::new("abc"));
+        assert_eq!(forward.from.address(), "vorstand+abc@qed-verein.de");
         assert_eq!(
-            forward.from.address_with_ident(),
-            "vorstand+abc@qed-verein.de"
+            addresses(&forward.to),
+            ["vorstand+abc@qed-verein.de", "someone@example.org"]
         );
-        let to: Vec<_> = forward
-            .to
-            .iter()
-            .map(MailAddress::address_with_ident)
-            .collect();
-        assert_eq!(to, ["vorstand+abc@qed-verein.de", "someone@example.org"]);
     }
 
     #[test]
@@ -868,10 +881,28 @@ mod tests {
         let local = "x".repeat(60);
         list.from_address = MailAddress::new(&format!("{local}@qed-verein.de")).unwrap();
         let incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        let reason = check_list(&list).unwrap_err();
         assert_eq!(
             decide(&list, &incoming, None),
-            Action::Reject(RejectReason::AddressTooLong)
+            Action::Reject(RejectReason::UnusableAddress(reason))
         );
+    }
+
+    #[test]
+    fn list_address_with_a_plus_is_rejected() {
+        let mut list = MockMailinglist::vorstand();
+        list.from_address = addr("vor+stand@qed-verein.de");
+        let incoming = mail("max@example.org", "vorstand@qed-verein.de");
+        let reason = check_list(&list).unwrap_err();
+        assert_eq!(
+            decide(&list, &incoming, None),
+            Action::Reject(RejectReason::UnusableAddress(reason))
+        );
+        // Without replies no ident is added to the sending address, but mails
+        // to the list itself still have to arrive.
+        list.policy.repliers = None;
+        assert_eq!(check_list(&list), Ok(()));
+        list.address = addr("vor+stand@qed-verein.de");
         assert!(check_list(&list).is_err());
     }
 
