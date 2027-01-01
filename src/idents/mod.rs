@@ -23,8 +23,8 @@ impl IdentStoreError {
     }
 }
 
-/// Persistent storage of the originals we can reply to, in a sqlite database.
-/// Lookups are case-insensitive.
+/// Persistent storage of the idents of originals we can reply to, in a
+/// sqlite database. Lookups are case-insensitive.
 #[derive(Debug, Clone)]
 pub struct IdentStore {
     pool: SqlitePool,
@@ -39,7 +39,7 @@ impl IdentStore {
     /// Uses an existing pool and makes sure the tables exist.
     pub async fn with_pool(pool: SqlitePool) -> Result<Self, sqlx::Error> {
         sqlx::query(
-            "CREATE TABLE IF NOT EXISTS originals (
+            "CREATE TABLE IF NOT EXISTS reply_idents (
                 ident TEXT NOT NULL PRIMARY KEY,
                 list TEXT NOT NULL,
                 created_at INTEGER NOT NULL DEFAULT (unixepoch())
@@ -48,8 +48,8 @@ impl IdentStore {
         .execute(&pool)
         .await?;
         sqlx::query(
-            "CREATE TABLE IF NOT EXISTS original_reply_to (
-                ident TEXT NOT NULL REFERENCES originals(ident) ON DELETE CASCADE,
+            "CREATE TABLE IF NOT EXISTS ident_reply_target (
+                ident TEXT NOT NULL REFERENCES reply_idents(ident) ON DELETE CASCADE,
                 position INTEGER NOT NULL,
                 display_name TEXT,
                 address TEXT NOT NULL,
@@ -67,7 +67,7 @@ impl IdentStore {
         let ident = loop {
             let ident = generate_ident(&mut rand::rng());
             let inserted =
-                sqlx::query("INSERT OR IGNORE INTO originals (ident, list) VALUES (?, ?)")
+                sqlx::query("INSERT OR IGNORE INTO reply_idents (ident, list) VALUES (?, ?)")
                     .bind(&ident)
                     .bind(&original.list)
                     .execute(&mut *tx)
@@ -78,7 +78,7 @@ impl IdentStore {
         };
         for (position, address) in original.reply_to.iter().enumerate() {
             sqlx::query(
-                "INSERT INTO original_reply_to (ident, position, display_name, address)
+                "INSERT INTO ident_reply_target (ident, position, display_name, address)
                  VALUES (?, ?, ?, ?)",
             )
             .bind(&ident)
@@ -93,7 +93,7 @@ impl IdentStore {
     }
 
     pub async fn remove(&self, ident: &str) -> Result<(), IdentStoreError> {
-        sqlx::query("DELETE FROM originals WHERE ident = ?")
+        sqlx::query("DELETE FROM reply_idents WHERE ident = ?")
             .bind(ident.to_ascii_lowercase())
             .execute(&self.pool)
             .await?;
@@ -102,7 +102,7 @@ impl IdentStore {
 
     #[cfg(test)]
     pub async fn count(&self) -> i64 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM originals")
+        sqlx::query_scalar("SELECT COUNT(*) FROM reply_idents")
             .fetch_one(&self.pool)
             .await
             .unwrap()
@@ -110,15 +110,16 @@ impl IdentStore {
 
     pub async fn get(&self, ident: &str) -> Result<Option<StoredOriginal>, IdentStoreError> {
         let ident = ident.to_ascii_lowercase();
-        let list: Option<String> = sqlx::query_scalar("SELECT list FROM originals WHERE ident = ?")
-            .bind(&ident)
-            .fetch_optional(&self.pool)
-            .await?;
+        let list: Option<String> =
+            sqlx::query_scalar("SELECT list FROM reply_idents WHERE ident = ?")
+                .bind(&ident)
+                .fetch_optional(&self.pool)
+                .await?;
         let Some(list) = list else {
             return Ok(None);
         };
         let rows: Vec<(Option<String>, String)> = sqlx::query_as(
-            "SELECT display_name, address FROM original_reply_to WHERE ident = ? ORDER BY position",
+            "SELECT display_name, address FROM ident_reply_target WHERE ident = ? ORDER BY position",
         )
         .bind(&ident)
         .fetch_all(&self.pool)
@@ -192,7 +193,7 @@ mod tests {
         assert_eq!(store.get(&ident).await.unwrap(), None);
         assert!(store.get(&other).await.unwrap().is_some());
         let reply_to: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM original_reply_to WHERE ident = ?")
+            sqlx::query_scalar("SELECT COUNT(*) FROM ident_reply_target WHERE ident = ?")
                 .bind(&ident)
                 .fetch_one(&store.pool)
                 .await

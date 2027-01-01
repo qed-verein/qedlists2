@@ -41,7 +41,7 @@ struct Settings {
     /// Connection URL of the qeddb (defaults to `DATABASE_URL`)
     #[arg(long)]
     database_url: Option<String>,
-    /// Sqlite file for our state: the originals we can reply to, retries and
+    /// Sqlite file for our state: the idents of original mails we can reply to, retries and
     /// reported addresses (default: state.sqlite)
     #[arg(long)]
     state_db: Option<PathBuf>,

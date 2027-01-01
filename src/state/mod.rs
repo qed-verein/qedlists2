@@ -9,7 +9,7 @@ mod progress;
 pub use progress::{ForwardProgress, Progress, ProgressError};
 
 /// Opens (and creates, if necessary) the sqlite database at `file`. It holds
-/// all of our state (originals, retries, reported addresses, progress of
+/// all of our state (idents, retries, reported addresses, progress of
 /// forwards) in one database.
 /// Each store creates its own tables.
 pub async fn open(file: impl AsRef<Path>) -> Result<SqlitePool, sqlx::Error> {
