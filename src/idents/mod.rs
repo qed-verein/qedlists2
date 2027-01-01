@@ -64,18 +64,14 @@ impl IdentStore {
     /// Stores the original and returns its new ident.
     pub async fn store(&self, original: &StoredOriginal) -> Result<String, IdentStoreError> {
         let mut tx = self.pool.begin().await?;
-        let ident = loop {
-            let ident = generate_ident(&mut rand::rng());
-            let inserted =
-                sqlx::query("INSERT OR IGNORE INTO reply_idents (ident, list) VALUES (?, ?)")
-                    .bind(&ident)
-                    .bind(&original.list)
-                    .execute(&mut *tx)
-                    .await?;
-            if inserted.rows_affected() == 1 {
-                break ident;
-            }
-        };
+        let ident = generate_ident(&mut rand::rng());
+        // A duplicate ident triggers a constraint error and is so unlikely that probably something
+        // else is broken. The SQL error is considered temporary an retried later on.
+        sqlx::query("INSERT OR ABORT INTO reply_idents (ident, list) VALUES (?, ?)")
+            .bind(&ident)
+            .bind(&original.list)
+            .execute(&mut *tx)
+            .await?;
         for (position, address) in original.reply_to.iter().enumerate() {
             sqlx::query(
                 "INSERT INTO ident_reply_target (ident, position, display_name, address)
