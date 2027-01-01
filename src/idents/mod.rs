@@ -97,7 +97,7 @@ impl IdentStore {
     }
 
     #[cfg(test)]
-    pub async fn count(&self) -> i64 {
+    pub(crate) async fn count(&self) -> i64 {
         sqlx::query_scalar("SELECT COUNT(*) FROM reply_idents")
             .fetch_one(&self.pool)
             .await
