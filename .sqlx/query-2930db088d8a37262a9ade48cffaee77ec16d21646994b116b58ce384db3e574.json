@@ -1,0 +1,62 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT email_address, as_sender, as_receiver, as_moderator FROM all_subscriptions WHERE all_subscriptions.mailinglist_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "email_address",
+        "type_info": {
+          "type": "VarString",
+          "flags": "",
+          "collation": 45,
+          "max_size": 1020
+        },
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "as_sender",
+        "type_info": {
+          "type": "Long",
+          "flags": "",
+          "collation": 63,
+          "max_size": 11
+        },
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "as_receiver",
+        "type_info": {
+          "type": "Long",
+          "flags": "",
+          "collation": 63,
+          "max_size": 11
+        },
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "as_moderator",
+        "type_info": {
+          "type": "Long",
+          "flags": "",
+          "collation": 63,
+          "max_size": 11
+        },
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "2930db088d8a37262a9ade48cffaee77ec16d21646994b116b58ce384db3e574"
+}

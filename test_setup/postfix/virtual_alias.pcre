@@ -1,8 +1,0 @@
-# - qed mails don't need rewriting
-# - everything else goes to catchall.local and should not be rewritten again
-if !/@((.*\.|)qed-verein.de|catchall\.local)$/
-
-# Everything else.
-/./    catchall@catchall.local
-
-endif
